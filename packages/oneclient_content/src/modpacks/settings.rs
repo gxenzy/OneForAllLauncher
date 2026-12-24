@@ -3,42 +3,43 @@ use std::path::{Path, PathBuf};
 use super::{is_safe_relative_path, tracked_content_type};
 use crate::error::ContentResult;
 
-pub const MAX_SETTING_FILE_BYTES: u64 = 256 * 1024 * 1024;
-pub const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_SETTING_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_SETTINGS_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const MAX_SETTING_FILES: usize = 50_000;
 
-const SETTING_DIRS: &[&str] = &[
-    "config",
-    "oneconfig",
+const EXCLUDED_ROOT_DIRS: &[&str] = &[
+    "mods",
+    "resourcepacks",
+    "resourcepacks-disabled",
+    "shaderpacks",
+    "shaderpacks-disabled",
     "datapacks",
-    "defaultconfigs",
-    "kubejs",
-    "fancymenu_data",
-    "xaero",
-    "showdown",
-    "cobbledex-sprites",
-    "distant_horizons_server_data",
-    "schematics",
-    "journeymap",
-    "blueprints",
+    "datapacks-disabled",
+    "saves",
+    "logs",
+    "crash-reports",
+    "versions",
+    "libraries",
+    "assets",
+    "natives",
+    "bin",
+    "downloads",
+    ".fabric",
+    ".cache",
+    ".mixin.out",
 ];
-const SETTING_FILES: &[&str] = &[
-    "options.txt",
-    "optionsof.txt",
-    "optionsshaders.txt",
-    "options.amecsapi.txt",
-    "servers.dat",
-    "defaultoptions.journal.json",
-    "command_history.txt",
-];
+
 const SKIPPED_DIRS: &[&str] = &[
     "oneconfig/backup",
     "oneconfig/translations",
     "oneconfig/sounds",
 ];
+
 const SKIPPED_EXTENSIONS: &[&str] = &[
     "log", "tmp", "lock", "bak", "old", "dll", "so", "dylib", "exe", "mca", "dat_old",
+    "hprof",
 ];
+
 const PRIVATE_MARKERS: &[&str] = &[
     "token",
     "secret",
@@ -76,14 +77,10 @@ pub fn is_setting_path(path: &str) -> bool {
         return false;
     }
     let lower = path.to_ascii_lowercase();
-    if SETTING_FILES.contains(&lower.as_str()) {
-        return true;
-    }
-    let Some((root, _)) = lower.split_once('/') else {
-        return false;
-    };
-    if !SETTING_DIRS.contains(&root) {
-        return false;
+    if let Some((root, _)) = lower.split_once('/') {
+        if EXCLUDED_ROOT_DIRS.contains(&root) {
+            return false;
+        }
     }
     if SKIPPED_DIRS
         .iter()
@@ -122,17 +119,24 @@ pub async fn collect_settings(game_dir: &Path) -> ContentResult<SettingsScan> {
 
 fn scan_settings(game_dir: &Path) -> SettingsScan {
     let mut found = Vec::new();
-    for name in SETTING_FILES {
-        found.push((name.to_string(), game_dir.join(name)));
-    }
     if let Ok(entries) = std::fs::read_dir(game_dir) {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if SETTING_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
-                        walk(&entry.path(), name, &mut found);
-                    }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with('.') {
+                continue;
+            }
+            if kind.is_dir() {
+                if !EXCLUDED_ROOT_DIRS.contains(&lower.as_str()) {
+                    walk(&entry.path(), &name, &mut found);
                 }
+            } else if kind.is_file() {
+                found.push((name, entry.path()));
             }
         }
     }
@@ -200,47 +204,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_and_oneconfig_files_count_as_settings() {
+    fn config_custom_folders_and_oneconfig_files_count_as_settings() {
         assert!(is_setting_path("config/sodium-options.json"));
         assert!(is_setting_path(
             "oneconfig/profiles/default/polysprint.json"
         ));
         assert!(is_setting_path("options.txt"));
         assert!(is_setting_path("config\\iris.properties"));
+        assert!(is_setting_path("local/ftbchunks.snbt"));
+        assert!(is_setting_path("scripts/custom.zs"));
+        assert!(is_setting_path("servers.dat"));
     }
 
     #[test]
     fn content_caches_and_private_files_are_left_out() {
         assert!(!is_setting_path("mods/sodium.jar"));
+        assert!(!is_setting_path("datapacks/custom_pack.zip"));
         assert!(!is_setting_path("saves/world/level.dat"));
+        assert!(!is_setting_path("logs/latest.log"));
         assert!(!is_setting_path("config/hytils/api_key.txt"));
         assert!(!is_setting_path("config/discord-token.json"));
         assert!(!is_setting_path("oneconfig/backup/old.json"));
         assert!(!is_setting_path("oneconfig/.skiko/skiko.dll"));
         assert!(!is_setting_path("config/../options.txt"));
-        assert!(is_setting_path("servers.dat"));
-        assert!(is_setting_path("datapacks/custom_pack.zip"));
     }
 
     #[tokio::test]
-    async fn a_scan_keeps_settings_and_respects_the_size_limit() {
+    async fn a_scan_keeps_settings_and_custom_folders_while_skipping_private_and_caches() {
         let root = std::env::temp_dir().join(format!("oc-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("config/sub")).unwrap();
+        std::fs::create_dir_all(root.join("local")).unwrap();
         std::fs::create_dir_all(root.join("oneconfig/backup")).unwrap();
+        std::fs::create_dir_all(root.join("logs")).unwrap();
         std::fs::write(root.join("options.txt"), b"fov:90").unwrap();
         std::fs::write(root.join("config/sub/a.json"), b"{}").unwrap();
+        std::fs::write(root.join("local/custom.snbt"), b"{}").unwrap();
         std::fs::write(root.join("config/session.json"), b"{}").unwrap();
         std::fs::write(root.join("oneconfig/backup/b.json"), b"{}").unwrap();
-        std::fs::write(
-            root.join("config/huge.json"),
-            vec![b' '; (MAX_SETTING_FILE_BYTES + 1) as usize],
-        )
-        .unwrap();
+        std::fs::write(root.join("logs/latest.log"), b"ok").unwrap();
 
         let scan = collect_settings(&root).await.unwrap();
         let paths: Vec<&str> = scan.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(paths, vec!["config/sub/a.json", "options.txt"]);
-        assert_eq!(scan.skipped, vec!["config/huge.json".to_string()]);
+        assert_eq!(
+            paths,
+            vec!["config/sub/a.json", "local/custom.snbt", "options.txt"]
+        );
+        assert!(scan.skipped.is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 }

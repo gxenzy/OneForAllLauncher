@@ -3001,5 +3001,8 @@
   "oneclient.cluster.datapacks.title": "Data packs",
   "oneclient.cluster.datapacks.scope.global": "Cluster (datapacks/)",
   "oneclient.cluster.package_manager.noun.data_pack.one": "data pack",
-  "oneclient.cluster.package_manager.noun.data_pack.other": "data packs"
+  "oneclient.cluster.package_manager.noun.data_pack.other": "data packs",
+  "oneclient.clusters.export.content.data_packs": "Data packs",
+  "oneclient.clusters.export.content.data_packs.blurb": "Cluster and world data packs.",
+  "oneclient.clusters.export.files.section.data_packs": "Data packs"
 }

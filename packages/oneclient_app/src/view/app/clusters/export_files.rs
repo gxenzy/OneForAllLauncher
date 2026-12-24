@@ -20,7 +20,7 @@ const ROW_HEIGHT: f32 = 52.;
 const ROW_GAP: f32 = 4.;
 const HEADER_HEIGHT: f32 = 28.;
 
-const SECTIONS: [(ContentType, &str); 3] = [
+const SECTIONS: [(ContentType, &str); 4] = [
     (
         ContentType::Mod,
         "oneclient.clusters.export.files.section.mods",
@@ -32,6 +32,10 @@ const SECTIONS: [(ContentType, &str); 3] = [
     (
         ContentType::Shader,
         "oneclient.clusters.export.files.section.shaders",
+    ),
+    (
+        ContentType::DataPack,
+        "oneclient.clusters.export.files.section.data_packs",
     ),
 ];
 

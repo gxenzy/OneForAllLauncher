@@ -44,7 +44,7 @@ enum Copied {
     Link,
 }
 
-const EXPORTED_TYPES: [(ContentType, IconType, &str, &str); 3] = [
+const EXPORTED_TYPES: [(ContentType, IconType, &str, &str); 4] = [
     (
         ContentType::Mod,
         IconType::CodeSnippet02,
@@ -62,6 +62,12 @@ const EXPORTED_TYPES: [(ContentType, IconType, &str, &str); 3] = [
         IconType::PaintPour,
         "oneclient.clusters.export.content.shaders",
         "oneclient.clusters.export.content.shaders.blurb",
+    ),
+    (
+        ContentType::DataPack,
+        IconType::Database01,
+        "oneclient.clusters.export.content.data_packs",
+        "oneclient.clusters.export.content.data_packs.blurb",
     ),
 ];
 
@@ -364,7 +370,7 @@ impl Component for ExportInstanceModal {
         let copied = use_state(|| None::<Copied>);
         let saving = use_state(|| None::<SaveStep>);
         let file_mode = use_state(|| ExportMode::OneClient);
-        let types = [use_state(|| true), use_state(|| true), use_state(|| true)];
+        let types = [use_state(|| true), use_state(|| true), use_state(|| true), use_state(|| true)];
         let playtime = use_state(|| false);
         let owner = use_state(|| OwnerCheck::Checking);
         use_side_effect(move || {
@@ -1120,7 +1126,7 @@ fn options_view(
 
 fn content_view(
     name: &str,
-    types: [State<bool>; 3],
+    types: [State<bool>; 4],
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
@@ -1177,7 +1183,7 @@ fn save_view(
     name: &str,
     cluster_id: i64,
     picks: Picks,
-    types: [State<bool>; 3],
+    types: [State<bool>; 4],
     mut file_mode: State<ExportMode>,
     playtime: State<bool>,
     mut saving: State<Option<SaveStep>>,

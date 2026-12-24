@@ -590,7 +590,10 @@ pub fn share_path(content_type: ContentType, cluster_file_name: &str) -> String 
 fn shareable(content_type: ContentType) -> bool {
     matches!(
         content_type,
-        ContentType::Mod | ContentType::ResourcePack | ContentType::Shader
+        ContentType::Mod
+            | ContentType::ResourcePack
+            | ContentType::Shader
+            | ContentType::DataPack
     )
 }
 
