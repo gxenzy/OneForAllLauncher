@@ -3,6 +3,7 @@ mod curseforge;
 mod duplicates;
 mod install;
 mod mrpack;
+mod prism_archive;
 mod remove;
 mod screen;
 mod settings;
@@ -161,6 +162,7 @@ fn loose_lock_key(bundle_name: &str) -> String {
 pub enum ModpackFormat {
     Modrinth,
     CurseForge,
+    PrismMultiMC,
 }
 
 #[derive(Debug, Clone)]
@@ -249,10 +251,15 @@ pub async fn detect_format(path: &Path) -> ContentResult<ModpackFormat> {
     if zip_entry(path, mrpack::INDEX_ENTRY).await?.is_some() {
         return Ok(ModpackFormat::Modrinth);
     }
-    match zip_entry(path, curseforge::MANIFEST_ENTRY).await? {
-        Some(bytes) if curseforge::is_modpack_manifest(&bytes) => Ok(ModpackFormat::CurseForge),
-        _ => Err(PackageError::UnsupportedModpackFormat.into()),
+    if let Some(bytes) = zip_entry(path, curseforge::MANIFEST_ENTRY).await?
+        && curseforge::is_modpack_manifest(&bytes)
+    {
+        return Ok(ModpackFormat::CurseForge);
     }
+    if prism_archive::is_prism_archive(path).await? {
+        return Ok(ModpackFormat::PrismMultiMC);
+    }
+    Err(PackageError::UnsupportedModpackFormat.into())
 }
 
 #[tracing::instrument(level = "debug", skip(ctx))]
@@ -263,10 +270,11 @@ pub async fn read_modpack(path: &Path, ctx: &ContentCtx) -> ContentResult<Modpac
         return Ok(manifest);
     }
 
-    let bytes = zip_entry(path, curseforge::MANIFEST_ENTRY)
-        .await?
-        .ok_or(PackageError::UnsupportedModpackFormat)?;
-    curseforge::resolve(&bytes, ctx).await
+    if let Some(bytes) = zip_entry(path, curseforge::MANIFEST_ENTRY).await? {
+        return curseforge::resolve(&bytes, ctx).await;
+    }
+
+    prism_archive::parse(path).await
 }
 
 pub async fn read_modpack_header(path: &Path) -> ContentResult<(String, GameLoader)> {
@@ -275,10 +283,12 @@ pub async fn read_modpack_header(path: &Path) -> ContentResult<(String, GameLoad
         return Ok((manifest.mc_version, manifest.loader));
     }
 
-    let bytes = zip_entry(path, curseforge::MANIFEST_ENTRY)
-        .await?
-        .ok_or(PackageError::UnsupportedModpackFormat)?;
-    curseforge::header(&bytes)
+    if let Some(bytes) = zip_entry(path, curseforge::MANIFEST_ENTRY).await? {
+        return curseforge::header(&bytes);
+    }
+
+    let manifest = prism_archive::parse(path).await?;
+    Ok((manifest.mc_version, manifest.loader))
 }
 
 async fn zip_entry(path: &Path, entry: &str) -> ContentResult<Option<Vec<u8>>> {
