@@ -419,7 +419,7 @@ fn read_settings(cfg: &Ini) -> ExternalSettings {
         settings.mem_max = cfg.number("MaxMemAlloc");
     }
     if cfg.flag("OverrideJavaArgs") {
-        settings.jvm_args = cfg.get("JvmArgs").map(str::to_string);
+        settings.jvm_args = cfg.get("JvmArgs").and_then(sanitize_jvm_args);
     }
     if cfg.flag("OverrideWindow")
         && let (Some(width), Some(height)) = (
@@ -441,6 +441,18 @@ fn read_settings(cfg: &Ini) -> ExternalSettings {
     }
 
     settings
+}
+
+/// Strip Prism-Cracked auth endpoint overrides that break OneClient login/launch
+fn sanitize_jvm_args(raw: &str) -> Option<String> {
+    let cleaned: Vec<&str> = raw
+        .split_whitespace()
+        .filter(|arg| {
+            !arg.starts_with("-Dminecraft.api.services.host=")
+                && !arg.starts_with("-Dminecraft.api.session.host=")
+        })
+        .collect();
+    (!cleaned.is_empty()).then(|| cleaned.join(" "))
 }
 
 /// Prism expands `$INST_*` variables before running a hook; OneClient does
