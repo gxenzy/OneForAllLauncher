@@ -395,6 +395,20 @@ impl Component for ExportInstanceModal {
         let packs =
             cluster_content_items(&use_cluster_content(cluster_id, ContentType::ResourcePack))
                 .len();
+        let datapacks =
+            cluster_content_items(&use_cluster_content(cluster_id, ContentType::DataPack)).len();
+        let rp_folder = use_folder_packs(cluster_id, ContentType::ResourcePack).len();
+        let sh_folder = use_folder_packs(cluster_id, ContentType::Shader).len();
+        let dp_folder = use_folder_packs(cluster_id, ContentType::DataPack).len();
+        let worlds_count = try_cluster_worlds(&use_cluster_worlds(cluster_id))
+            .map(|w| w.len())
+            .unwrap_or(0);
+        let export_counts = [
+            mods,
+            packs + rp_folder,
+            shaders + sh_folder,
+            datapacks + dp_folder,
+        ];
         let mut summary = Summary::new(cluster.as_ref(), mods, shaders, packs);
         let mut size = use_state(|| Measure::Running);
         let mut measuring = use_state(|| None::<TaskHandle>);
@@ -451,7 +465,7 @@ impl Component for ExportInstanceModal {
             None if *team.open.read() => team_view(team, &owner.read()),
             None if *picks.embeds_open.read() => embeds_view(cluster_id, picks),
             None if matches!(*saving.read(), Some(SaveStep::Content)) => {
-                content_view(&self.name, cluster_id, types, include_worlds, saving, close.clone())
+                content_view(&self.name, export_counts, worlds_count, types, include_worlds, saving, close.clone())
             }
             None if saving.read().is_some() => save_view(
                 &self.name,
@@ -1128,23 +1142,13 @@ fn options_view(
 
 fn content_view(
     name: &str,
-    cluster_id: i64,
+    counts: [usize; 4],
+    worlds_count: usize,
     types: [State<bool>; 4],
     mut include_worlds: State<bool>,
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
-    let mod_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::Mod)).len();
-    let rp_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::ResourcePack)).len()
-        + use_folder_packs(cluster_id, ContentType::ResourcePack).len();
-    let sh_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::Shader)).len()
-        + use_folder_packs(cluster_id, ContentType::Shader).len();
-    let dp_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::DataPack)).len()
-        + use_folder_packs(cluster_id, ContentType::DataPack).len();
-    let counts = [mod_count, rp_count, sh_count, dp_count];
-    let worlds_count = try_cluster_worlds(&use_cluster_worlds(cluster_id))
-        .map(|w| w.len())
-        .unwrap_or(0);
 
     let any = types.iter().any(|picked| *picked.read()) || *include_worlds.read();
     let mut cards: Vec<Element> = EXPORTED_TYPES
