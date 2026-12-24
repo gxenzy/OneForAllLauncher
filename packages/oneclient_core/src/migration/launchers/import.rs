@@ -1227,7 +1227,17 @@ async fn copy_file(src: &Path, dst: &Path) -> Result<(), polyio::IOError> {
     if let Some(parent) = dst.parent() {
         polyio::create_dir_all(parent).await?;
     }
+    let mtime = tokio::fs::metadata(src).await.ok().and_then(|m| m.modified().ok());
     polyio::copy(src, dst).await?;
+    if let Some(modified) = mtime {
+        let dst_path = dst.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dst_path) {
+                let _ = file.set_modified(modified);
+            }
+        })
+        .await;
+    }
     Ok(())
 }
 
