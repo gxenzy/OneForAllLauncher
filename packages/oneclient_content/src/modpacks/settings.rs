@@ -3,20 +3,41 @@ use std::path::{Path, PathBuf};
 use super::{is_safe_relative_path, tracked_content_type};
 use crate::error::ContentResult;
 
-pub const MAX_SETTING_FILE_BYTES: u64 = 2 * 1024 * 1024;
-pub const MAX_SETTINGS_BYTES: u64 = 32 * 1024 * 1024;
-pub const MAX_SETTING_FILES: usize = 4000;
+pub const MAX_SETTING_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_SETTING_FILES: usize = 50_000;
 
-const SETTING_DIRS: &[&str] = &["config", "oneconfig"];
-const SETTING_FILES: &[&str] = &["options.txt", "optionsof.txt", "optionsshaders.txt"];
+const SETTING_DIRS: &[&str] = &[
+    "config",
+    "oneconfig",
+    "datapacks",
+    "defaultconfigs",
+    "kubejs",
+    "fancymenu_data",
+    "xaero",
+    "showdown",
+    "cobbledex-sprites",
+    "distant_horizons_server_data",
+    "schematics",
+    "journeymap",
+    "blueprints",
+];
+const SETTING_FILES: &[&str] = &[
+    "options.txt",
+    "optionsof.txt",
+    "optionsshaders.txt",
+    "options.amecsapi.txt",
+    "servers.dat",
+    "defaultoptions.journal.json",
+    "command_history.txt",
+];
 const SKIPPED_DIRS: &[&str] = &[
     "oneconfig/backup",
     "oneconfig/translations",
     "oneconfig/sounds",
 ];
 const SKIPPED_EXTENSIONS: &[&str] = &[
-    "jar", "zip", "gz", "7z", "rar", "log", "tmp", "lock", "bak", "old", "dll", "so", "dylib",
-    "exe", "db", "sqlite", "mca", "dat_old",
+    "log", "tmp", "lock", "bak", "old", "dll", "so", "dylib", "exe", "mca", "dat_old",
 ];
 const PRIVATE_MARKERS: &[&str] = &[
     "token",
@@ -104,8 +125,16 @@ fn scan_settings(game_dir: &Path) -> SettingsScan {
     for name in SETTING_FILES {
         found.push((name.to_string(), game_dir.join(name)));
     }
-    for dir in SETTING_DIRS {
-        walk(&game_dir.join(dir), dir, &mut found);
+    if let Ok(entries) = std::fs::read_dir(game_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if let Some(name) = entry.file_name().to_str() {
+                    if SETTING_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
+                        walk(&entry.path(), name, &mut found);
+                    }
+                }
+            }
+        }
     }
 
     let mut scan = SettingsScan::default();
@@ -188,9 +217,9 @@ mod tests {
         assert!(!is_setting_path("config/discord-token.json"));
         assert!(!is_setting_path("oneconfig/backup/old.json"));
         assert!(!is_setting_path("oneconfig/.skiko/skiko.dll"));
-        assert!(!is_setting_path("config/somemod/library.jar"));
         assert!(!is_setting_path("config/../options.txt"));
-        assert!(!is_setting_path("servers.dat"));
+        assert!(is_setting_path("servers.dat"));
+        assert!(is_setting_path("datapacks/custom_pack.zip"));
     }
 
     #[tokio::test]
