@@ -81,7 +81,7 @@ impl ExternalSettings {
         self.hook_wrapper = None;
         self.hook_post = None;
         self.env.clear();
-        self.jvm_args = None;
+        // Keep jvm_args so Prism/MultiMC .zip imports preserve memory/GC flags.
     }
 
     /// Nothing to write into a settings profile; `java_major` describes the
