@@ -436,7 +436,16 @@ impl Component for ExportInstanceModal {
             let mut files = picks.files.files;
             spawn(async move { files.set(Some(load_setting_files(cluster_id).await)) });
             let mut tree_files = tree.files;
-            spawn(async move { tree_files.set(Some(load_instance_export_tree(cluster_id).await)) });
+            spawn(async move {
+                let loaded = load_instance_export_tree(cluster_id).await;
+                tree_files.set(Some(loaded));
+                tree.init_only_prefixes(&[
+                    "mods/",
+                    "resourcepacks/",
+                    "shaderpacks/",
+                    "datapacks/",
+                ]);
+            });
             check_owner(cluster_id, picks, owner);
         });
         let embeds_mode = if saving.read().is_some() {
@@ -476,11 +485,12 @@ impl Component for ExportInstanceModal {
                 worlds_count,
                 types,
                 include_worlds,
+                tree,
                 saving,
                 close.clone(),
             ),
             None if matches!(*saving.read(), Some(SaveStep::Tree)) => {
-                tree_view(&self.name, tree, saving, close.clone())
+                tree_view(&self.name, tree, types, include_worlds, saving, close.clone())
             }
             None if saving.read().is_some() => save_view(
                 &self.name,
@@ -1126,6 +1136,11 @@ fn options_view(
     let right = vec![
         Button::new()
             .secondary()
+            .on_press(move |_| saving.set(Some(SaveStep::Tree)))
+            .text(t("oneclient.clusters.export.content.pick_files"))
+            .into_element(),
+        Button::new()
+            .secondary()
             .on_press(move |_| saving.set(Some(SaveStep::Content)))
             .child(Icon::new(IconType::Download01).size(16.))
             .text(t("oneclient.clusters.export.save_file"))
@@ -1160,42 +1175,76 @@ fn options_view(
     (body, footer(left, right))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn content_view(
     name: &str,
     counts: [usize; 4],
     worlds_count: usize,
     types: [State<bool>; 4],
     mut include_worlds: State<bool>,
+    mut tree: FileChoice,
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
-
     let any = types.iter().any(|picked| *picked.read()) || *include_worlds.read();
+    let tree_loaded = tree.files.read().is_some();
     let mut cards: Vec<Element> = EXPORTED_TYPES
         .iter()
         .zip(types)
         .zip(counts)
-        .map(|((&(_, icon, title, blurb), mut picked), count)| {
+        .map(|((&(content_type, icon, title, blurb), mut picked), count)| {
+            let prefix = format!("{}/", content_type.folder_name());
+            let meta = if tree_loaded {
+                let (sel, tot) = tree.prefix_counts(&prefix);
+                if tot > 0 {
+                    format!("{sel} / {tot}")
+                } else {
+                    format!("{count}")
+                }
+            } else {
+                format!("{count}")
+            };
+            let prefix_for_press = prefix.clone();
             wide_card(WideCard {
                 icon,
                 title: t(title).to_string(),
                 badge: None,
                 blurb: t(blurb).to_string(),
-                meta: format!("{count}"),
+                meta,
                 selected: *picked.read(),
-                on_press: (move |()| picked.toggle()).into(),
+                on_press: (move |()| {
+                    let next = !*picked.peek();
+                    picked.set(next);
+                    tree.set_prefix(&prefix_for_press, next);
+                })
+                .into(),
                 trailing: None,
             })
         })
         .collect();
+    let worlds_meta = if tree_loaded {
+        let (sel, tot) = tree.prefix_counts("saves/");
+        if tot > 0 {
+            format!("{sel} / {tot}")
+        } else {
+            format!("{worlds_count}")
+        }
+    } else {
+        format!("{worlds_count}")
+    };
     cards.push(wide_card(WideCard {
         icon: IconType::Globe01,
         title: t("oneclient.clusters.export.content.worlds").to_string(),
         badge: None,
         blurb: t("oneclient.clusters.export.content.worlds.blurb").to_string(),
-        meta: format!("{worlds_count}"),
+        meta: worlds_meta,
         selected: *include_worlds.read(),
-        on_press: (move |()| include_worlds.toggle()).into(),
+        on_press: (move |()| {
+            let next = !*include_worlds.peek();
+            include_worlds.set(next);
+            tree.set_prefix("saves/", next);
+        })
+        .into(),
         trailing: None,
     }));
 
@@ -1234,6 +1283,7 @@ fn content_view(
                         t.set(true);
                     }
                     include_worlds.set(true);
+                    tree.chosen.set(None);
                 })
                 .text(t("oneclient.clusters.export.content.full_backup"))
                 .into_element(),
@@ -1248,9 +1298,32 @@ fn content_view(
     (body, footer)
 }
 
+fn sync_categories_from_tree(
+    tree: FileChoice,
+    types: [State<bool>; 4],
+    mut include_worlds: State<bool>,
+) {
+    if tree.files.read().is_none() {
+        return;
+    }
+    for ((&(content_type, ..), mut picked)) in EXPORTED_TYPES.iter().zip(types) {
+        let prefix = format!("{}/", content_type.folder_name());
+        let (sel, tot) = tree.prefix_counts(&prefix);
+        if tot > 0 {
+            picked.set(sel > 0);
+        }
+    }
+    let (sel_w, tot_w) = tree.prefix_counts("saves/");
+    if tot_w > 0 {
+        include_worlds.set(sel_w > 0);
+    }
+}
+
 fn tree_view(
     name: &str,
     tree: FileChoice,
+    types: [State<bool>; 4],
+    include_worlds: State<bool>,
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
@@ -1277,11 +1350,17 @@ fn tree_view(
             .into_element(),
     ];
     let footer = footer(
-        Some(back_button(move || saving.set(Some(SaveStep::Content)))),
+        Some(back_button(move || {
+            sync_categories_from_tree(tree, types, include_worlds);
+            saving.set(Some(SaveStep::Content));
+        })),
         vec![
             Button::new()
                 .primary()
-                .on_press(move |_| saving.set(Some(SaveStep::Format)))
+                .on_press(move |_| {
+                    sync_categories_from_tree(tree, types, include_worlds);
+                    saving.set(Some(SaveStep::Format));
+                })
                 .text(t("oneclient.common.next"))
                 .into_element(),
         ],

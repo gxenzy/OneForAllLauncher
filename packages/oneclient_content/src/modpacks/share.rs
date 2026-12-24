@@ -422,6 +422,8 @@ pub async fn collect_share_content(
                     if raw_name.eq_ignore_ascii_case(".index")
                         || raw_name.eq_ignore_ascii_case(".connector")
                         || raw_name.eq_ignore_ascii_case("session.lock")
+                        || raw_name.eq_ignore_ascii_case(".git")
+                        || raw_name.eq_ignore_ascii_case(".gitignore")
                     {
                         continue;
                     }

@@ -91,6 +91,57 @@ impl FileChoice {
         let chosen: BTreeSet<String> = self.all().difference(left_out).cloned().collect();
         self.chosen.set(Some(chosen));
     }
+
+    pub fn set_prefix(self, prefix: &str, on: bool) {
+        let lower_prefix = prefix.to_ascii_lowercase();
+        let paths: Vec<String> = self
+            .files
+            .read()
+            .iter()
+            .flatten()
+            .filter(|file| file.path.to_ascii_lowercase().starts_with(&lower_prefix))
+            .map(|file| file.path.clone())
+            .collect();
+        if !paths.is_empty() {
+            self.set_many(paths, on);
+        }
+    }
+
+    #[must_use]
+    pub fn prefix_counts(&self, prefix: &str) -> (usize, usize) {
+        let lower_prefix = prefix.to_ascii_lowercase();
+        let files = self.files.read();
+        let chosen_ref = self.chosen.read();
+        let mut total = 0usize;
+        let mut picked = 0usize;
+        for file in files.iter().flatten() {
+            if file.path.to_ascii_lowercase().starts_with(&lower_prefix) {
+                total += 1;
+                if chosen_ref
+                    .as_ref()
+                    .is_none_or(|paths| paths.contains(&file.path))
+                {
+                    picked += 1;
+                }
+            }
+        }
+        (picked, total)
+    }
+
+    pub fn init_only_prefixes(mut self, prefixes: &[&str]) {
+        let chosen: BTreeSet<String> = self
+            .files
+            .read()
+            .iter()
+            .flatten()
+            .filter(|file| {
+                let lower = file.path.to_ascii_lowercase();
+                prefixes.iter().any(|p| lower.starts_with(p))
+            })
+            .map(|file| file.path.clone())
+            .collect();
+        self.chosen.set(Some(chosen));
+    }
 }
 
 fn next_choice(
