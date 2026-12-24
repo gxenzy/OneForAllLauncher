@@ -249,12 +249,14 @@ pub async fn import_instance(
         .collect();
     let name = unique_name(&instance_name(&instance.name), &taken);
 
+    // When "Import as it is" (improve == false) is selected, keep exact local filenames
+    // and avoid re-linking/renaming files from the upstream modpack manifest (e.g. Fresh Animations.zip).
     let prepared = match &instance.linked_pack {
-        Some(pack) => {
+        Some(pack) if choices.improve => {
             status.stage("Fetching the modpack");
             prepare_linked_pack(state, instance, pack, &name).await
         }
-        None => None,
+        _ => None,
     };
 
     // Warm the store first so the modpack install below finds these files
