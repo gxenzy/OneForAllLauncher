@@ -38,7 +38,7 @@ pub use share::{
 
 pub use settings::{
     MAX_SETTING_FILE_BYTES, MAX_SETTING_FILES, MAX_SETTINGS_BYTES, SettingFile, SettingsScan,
-    collect_settings, is_setting_path,
+    collect_settings, collect_settings_with_saves, is_setting_path_with_saves, is_setting_path,
 };
 
 pub use install::{
