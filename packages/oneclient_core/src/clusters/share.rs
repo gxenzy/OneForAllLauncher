@@ -237,6 +237,8 @@ pub struct ExportOptions {
     pub left_out_files: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub playtime: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_worlds: bool,
 }
 
 impl ExportOptions {
@@ -248,6 +250,7 @@ impl ExportOptions {
             skip_types: Vec::new(),
             left_out_files: BTreeSet::new(),
             playtime: false,
+            include_worlds: false,
         }
     }
 
@@ -284,20 +287,41 @@ impl ExportOptions {
         self.playtime = include;
         self
     }
+
+    #[must_use]
+    pub fn with_worlds(mut self, include: bool) -> Self {
+        self.include_worlds = include;
+        self
+    }
 }
 
 pub async fn collect_chosen_settings(
     game_dir: &Path,
     choice: &SettingsChoice,
 ) -> LauncherResult<SettingsScan> {
+    collect_chosen_settings_with_saves(game_dir, choice, false).await
+}
+
+pub async fn collect_chosen_settings_with_saves(
+    game_dir: &Path,
+    choice: &SettingsChoice,
+    include_worlds: bool,
+) -> LauncherResult<SettingsScan> {
     let mut scan = match choice {
-        SettingsChoice::None => return Ok(SettingsScan::default()),
+        SettingsChoice::None if !include_worlds => return Ok(SettingsScan::default()),
+        SettingsChoice::None => {
+            let mut saves = modpacks::collect_settings_with_saves(game_dir, true).await?;
+            saves.files.retain(|f| f.path.to_ascii_lowercase().starts_with("saves/"));
+            saves.skipped.retain(|p| p.to_ascii_lowercase().starts_with("saves/"));
+            saves.bytes = saves.files.iter().map(|f| f.size).sum();
+            return Ok(saves);
+        }
         SettingsChoice::All | SettingsChoice::Only(_) | SettingsChoice::AllExcept(_) => {
-            modpacks::collect_settings(game_dir).await?
+            modpacks::collect_settings_with_saves(game_dir, include_worlds).await?
         }
     };
     let keep = |path: &str| match choice {
-        SettingsChoice::Only(paths) => paths.contains(path),
+        SettingsChoice::Only(paths) => paths.contains(path) || (include_worlds && path.to_ascii_lowercase().starts_with("saves/")),
         SettingsChoice::AllExcept(paths) => !paths.contains(path),
         SettingsChoice::None | SettingsChoice::All => true,
     };
@@ -417,7 +441,7 @@ pub async fn export_cluster_with(
     shared
         .files
         .retain(|file| !options.left_out_files.contains(&file.path));
-    shared.settings = collect_chosen_settings(&cluster.game_dir()?, &options.settings).await?;
+    shared.settings = collect_chosen_settings_with_saves(&cluster.game_dir()?, &options.settings, options.include_worlds).await?;
     let with_settings = !shared.settings.files.is_empty();
 
     let share = ClusterShare {

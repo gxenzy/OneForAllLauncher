@@ -72,6 +72,11 @@ fn version_key(info: &JavaCheckInfo) -> (u32, Vec<u32>) {
 #[tracing::instrument(level = "debug")]
 fn internal_locate_java() -> Vec<PathBuf> {
     let mut java_homes = Vec::new();
+    let mut push_unique = |exe: PathBuf| {
+        if exe.is_file() && !java_homes.contains(&exe) {
+            java_homes.push(exe);
+        }
+    };
 
     let windows_paths = {
         let mut paths = vec![
@@ -82,6 +87,10 @@ fn internal_locate_java() -> Vec<PathBuf> {
             PathBuf::from(r"C:\Program Files\Zulu"),
             PathBuf::from(r"C:\Program Files\OpenJDK"),
             PathBuf::from(r"C:\Program Files\Microsoft"),
+            PathBuf::from(r"C:\Program Files\BellSoft"),
+            PathBuf::from(r"C:\Program Files\Semeru"),
+            PathBuf::from(r"C:\Program Files\SapMachine"),
+            PathBuf::from(r"C:\Program Files\GraalVM"),
             PathBuf::from(r"C:\ProgramData\chocolatey\lib"),
         ];
         if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
@@ -97,40 +106,91 @@ fn internal_locate_java() -> Vec<PathBuf> {
             paths.push(programs.join("Java"));
             paths.push(programs.join("Zulu"));
             paths.push(programs.join("Amazon Corretto"));
+            paths.push(programs.join("BellSoft"));
         }
         paths
     };
 
+    let rel = java_executable_relative_path();
     for base_path in windows_paths {
         if let Ok(entries) = std::fs::read_dir(base_path) {
             for entry in entries.flatten() {
                 if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                    let java_exe = entry.path().join(java_executable_relative_path());
-                    if java_exe.exists() {
-                        java_homes.push(java_exe);
+                    let direct = entry.path().join(&rel);
+                    push_unique(direct);
+                    // Also check 2nd-level directories (e.g. scoop/apps/<pkg>/current, chocolatey, nested JDKs)
+                    if let Ok(sub_entries) = std::fs::read_dir(entry.path()) {
+                        for sub in sub_entries.flatten() {
+                            if sub.file_type().is_ok_and(|ft| ft.is_dir()) {
+                                push_unique(sub.path().join(&rel));
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
+    for home in windows_registry_java_homes() {
+        push_unique(home.join(&rel));
+    }
+
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
-        let java_exe = PathBuf::from(java_home).join(java_executable_relative_path());
-        if java_exe.exists() {
-            java_homes.push(java_exe);
-        }
+        push_unique(PathBuf::from(java_home).join(&rel));
     }
 
     if let Ok(path) = std::env::var("PATH") {
         for path_entry in path.split(';') {
-            let java_exe = PathBuf::from(path_entry).join(JAVA_BIN);
-            if java_exe.exists() && !java_homes.contains(&java_exe) {
-                java_homes.push(java_exe);
+            let trimmed = path_entry.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed).join(JAVA_BIN));
             }
         }
     }
 
     java_homes
+}
+
+#[cfg(target_os = "windows")]
+fn windows_registry_java_homes() -> Vec<PathBuf> {
+    const KEYS: &[&str] = &[
+        r"HKLM\SOFTWARE\JavaSoft\JDK",
+        r"HKLM\SOFTWARE\JavaSoft\Java Development Kit",
+        r"HKLM\SOFTWARE\JavaSoft\Java Runtime Environment",
+        r"HKLM\SOFTWARE\Microsoft\JDK",
+        r"HKLM\SOFTWARE\Eclipse Adoptium\JDK",
+        r"HKLM\SOFTWARE\Eclipse Adoptium\JRE",
+        r"HKLM\SOFTWARE\Azul Systems\Zulu",
+        r"HKLM\SOFTWARE\BellSoft\Liberica",
+        r"HKCU\SOFTWARE\JavaSoft\JDK",
+        r"HKCU\SOFTWARE\Microsoft\JDK",
+        r"HKCU\SOFTWARE\Eclipse Adoptium\JDK",
+    ];
+    let mut homes = Vec::new();
+    for key in KEYS {
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", key, "/s"])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("JavaHome") || line.starts_with("Path") {
+                if let Some((_, val)) = line.split_once("REG_SZ") {
+                    let p = PathBuf::from(val.trim());
+                    if p.is_dir() && !homes.contains(&p) {
+                        homes.push(p);
+                    }
+                }
+            }
+        }
+    }
+    homes
 }
 
 #[cfg(target_os = "macos")]

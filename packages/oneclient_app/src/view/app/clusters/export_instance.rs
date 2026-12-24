@@ -371,6 +371,7 @@ impl Component for ExportInstanceModal {
         let saving = use_state(|| None::<SaveStep>);
         let file_mode = use_state(|| ExportMode::OneClient);
         let types = [use_state(|| true), use_state(|| true), use_state(|| true), use_state(|| true)];
+        let include_worlds = use_state(|| false);
         let playtime = use_state(|| false);
         let owner = use_state(|| OwnerCheck::Checking);
         use_side_effect(move || {
@@ -450,13 +451,14 @@ impl Component for ExportInstanceModal {
             None if *team.open.read() => team_view(team, &owner.read()),
             None if *picks.embeds_open.read() => embeds_view(cluster_id, picks),
             None if matches!(*saving.read(), Some(SaveStep::Content)) => {
-                content_view(&self.name, types, saving, close.clone())
+                content_view(&self.name, cluster_id, types, include_worlds, saving, close.clone())
             }
             None if saving.read().is_some() => save_view(
                 &self.name,
                 cluster_id,
                 picks,
                 types,
+                include_worlds,
                 file_mode,
                 playtime,
                 saving,
@@ -1126,11 +1128,53 @@ fn options_view(
 
 fn content_view(
     name: &str,
+    cluster_id: i64,
     types: [State<bool>; 4],
+    mut include_worlds: State<bool>,
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
-    let any = types.iter().any(|picked| *picked.read());
+    let mod_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::Mod)).len();
+    let rp_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::ResourcePack)).len()
+        + use_folder_packs(cluster_id, ContentType::ResourcePack).len();
+    let sh_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::Shader)).len()
+        + use_folder_packs(cluster_id, ContentType::Shader).len();
+    let dp_count = cluster_content_items(&use_cluster_content(cluster_id, ContentType::DataPack)).len()
+        + use_folder_packs(cluster_id, ContentType::DataPack).len();
+    let counts = [mod_count, rp_count, sh_count, dp_count];
+    let worlds_count = try_cluster_worlds(&use_cluster_worlds(cluster_id))
+        .map(|w| w.len())
+        .unwrap_or(0);
+
+    let any = types.iter().any(|picked| *picked.read()) || *include_worlds.read();
+    let mut cards: Vec<Element> = EXPORTED_TYPES
+        .iter()
+        .zip(types)
+        .zip(counts)
+        .map(|((&(_, icon, title, blurb), mut picked), count)| {
+            wide_card(WideCard {
+                icon,
+                title: t(title).to_string(),
+                badge: None,
+                blurb: t(blurb).to_string(),
+                meta: format!("{count}"),
+                selected: *picked.read(),
+                on_press: (move |()| picked.toggle()).into(),
+                trailing: None,
+            })
+        })
+        .collect();
+    cards.push(wide_card(WideCard {
+        icon: IconType::Globe01,
+        title: t("oneclient.clusters.export.content.worlds").to_string(),
+        badge: None,
+        blurb: t("oneclient.clusters.export.content.worlds.blurb").to_string(),
+        meta: format!("{worlds_count}"),
+        selected: *include_worlds.read(),
+        on_press: (move |()| include_worlds.toggle()).into(),
+        trailing: None,
+    }));
+
     let body = vec![
         dialog_header(
             tile(
@@ -1148,25 +1192,22 @@ fn content_view(
             .vertical()
             .width(Size::fill())
             .spacing(10.)
-            .children(EXPORTED_TYPES.iter().zip(types).map(
-                |(&(_, icon, title, blurb), mut picked)| {
-                    wide_card(WideCard {
-                        icon,
-                        title: t(title).to_string(),
-                        badge: None,
-                        blurb: t(blurb).to_string(),
-                        meta: String::new(),
-                        selected: *picked.read(),
-                        on_press: (move |()| picked.toggle()).into(),
-                        trailing: None,
-                    })
-                },
-            ))
+            .children(cards)
             .into_element(),
     ];
     let footer = footer(
         Some(back_button(move || saving.set(None))),
         vec![
+            Button::new()
+                .secondary()
+                .on_press(move |_| {
+                    for mut t in types {
+                        t.set(true);
+                    }
+                    include_worlds.set(true);
+                })
+                .text(t("oneclient.clusters.export.content.full_backup"))
+                .into_element(),
             Button::new()
                 .primary()
                 .enabled(any)
@@ -1184,6 +1225,7 @@ fn save_view(
     cluster_id: i64,
     picks: Picks,
     types: [State<bool>; 4],
+    include_worlds: State<bool>,
     mut file_mode: State<ExportMode>,
     playtime: State<bool>,
     mut saving: State<Option<SaveStep>>,
@@ -1272,6 +1314,7 @@ fn save_view(
                     let options = picks
                         .export_options(mode)
                         .with_playtime(mode == ExportMode::OneClient && *playtime.peek())
+                        .with_worlds(*include_worlds.peek())
                         .without_types(skipped);
                     export.export_cluster(cluster_id, options);
                     close_export.call(());

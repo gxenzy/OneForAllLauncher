@@ -72,13 +72,18 @@ pub struct SettingsScan {
 
 #[must_use]
 pub fn is_setting_path(path: &str) -> bool {
+    is_setting_path_with_saves(path, false)
+}
+
+#[must_use]
+pub fn is_setting_path_with_saves(path: &str, include_saves: bool) -> bool {
     let path = path.replace('\\', "/");
     if !is_safe_relative_path(&path) || tracked_content_type(&path).is_some() {
         return false;
     }
     let lower = path.to_ascii_lowercase();
     if let Some((root, _)) = lower.split_once('/') {
-        if EXCLUDED_ROOT_DIRS.contains(&root) {
+        if EXCLUDED_ROOT_DIRS.contains(&root) && !(include_saves && root == "saves") {
             return false;
         }
     }
@@ -102,8 +107,16 @@ pub fn is_setting_path(path: &str) -> bool {
 
 #[tracing::instrument(level = "debug")]
 pub async fn collect_settings(game_dir: &Path) -> ContentResult<SettingsScan> {
+    collect_settings_with_saves(game_dir, false).await
+}
+
+#[tracing::instrument(level = "debug")]
+pub async fn collect_settings_with_saves(
+    game_dir: &Path,
+    include_saves: bool,
+) -> ContentResult<SettingsScan> {
     let game_dir = game_dir.to_path_buf();
-    let scan = tokio::task::spawn_blocking(move || scan_settings(&game_dir))
+    let scan = tokio::task::spawn_blocking(move || scan_settings(&game_dir, include_saves))
         .await
         .map_err(|err| crate::error::ContentError::InvalidData {
             reason: format!("could not read the instance settings: {err}"),
@@ -117,7 +130,7 @@ pub async fn collect_settings(game_dir: &Path) -> ContentResult<SettingsScan> {
     Ok(scan)
 }
 
-fn scan_settings(game_dir: &Path) -> SettingsScan {
+fn scan_settings(game_dir: &Path, include_saves: bool) -> SettingsScan {
     let mut found = Vec::new();
     if let Ok(entries) = std::fs::read_dir(game_dir) {
         for entry in entries.flatten() {
@@ -132,7 +145,7 @@ fn scan_settings(game_dir: &Path) -> SettingsScan {
                 continue;
             }
             if kind.is_dir() {
-                if !EXCLUDED_ROOT_DIRS.contains(&lower.as_str()) {
+                if !EXCLUDED_ROOT_DIRS.contains(&lower.as_str()) || (include_saves && lower == "saves") {
                     walk(&entry.path(), &name, &mut found);
                 }
             } else if kind.is_file() {
@@ -146,7 +159,7 @@ fn scan_settings(game_dir: &Path) -> SettingsScan {
         let Ok(meta) = std::fs::symlink_metadata(&source) else {
             continue;
         };
-        if !meta.is_file() || !is_setting_path(&rel) {
+        if !meta.is_file() || !is_setting_path_with_saves(&rel, include_saves) {
             continue;
         }
         let size = meta.len();

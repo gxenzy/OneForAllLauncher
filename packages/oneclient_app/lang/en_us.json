@@ -3004,5 +3004,8 @@
   "oneclient.cluster.package_manager.noun.data_pack.other": "data packs",
   "oneclient.clusters.export.content.data_packs": "Data packs",
   "oneclient.clusters.export.content.data_packs.blurb": "Cluster and world data packs.",
-  "oneclient.clusters.export.files.section.data_packs": "Data packs"
+  "oneclient.clusters.export.files.section.data_packs": "Data packs",
+  "oneclient.clusters.export.content.worlds": "Worlds",
+  "oneclient.clusters.export.content.worlds.blurb": "Singleplayer saves in this instance.",
+  "oneclient.clusters.export.content.full_backup": "Select All"
 }
