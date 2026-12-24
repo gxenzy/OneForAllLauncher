@@ -322,16 +322,9 @@ fn tree_summary_text(tree: FileChoice) -> String {
     format!("{sel} of {tot} files · {mb:.1} MB")
 }
 
-impl Picks {
-    fn adopt(self, _options: &ExportOptions) {}
-}
-
-fn check_owner(cluster_id: i64, picks: Picks, mut owner: State<OwnerCheck>) {
+fn check_owner(cluster_id: i64, mut owner: State<OwnerCheck>) {
     spawn(async move {
         let check = load_owner_check(cluster_id).await;
-        if let OwnerCheck::Shared(shared) = &check {
-            picks.adopt(&shared.options);
-        }
         owner.set(check);
     });
 }
@@ -423,7 +416,7 @@ impl Component for ExportInstanceModal {
                 tree_files.set(Some(loaded));
                 tree.init_only_prefixes(STANDARD_PREFIXES);
             });
-            check_owner(cluster_id, picks, owner);
+            check_owner(cluster_id, owner);
         });
 
         let on_close = self.on_close.clone();
@@ -1141,7 +1134,7 @@ fn save_view(
                 colors::component_bg(),
             ),
             tf("oneclient.clusters.export.title", &[&name]),
-            Some(tree_summary_text(tree)),
+            Some(&tree_summary_text(tree)),
             None,
             close,
         ),
@@ -1531,7 +1524,7 @@ fn ready_view(
         Some(back_button(move || {
             back.dismiss_share(cluster_id);
             owner.set(OwnerCheck::Checking);
-            check_owner(cluster_id, picks, owner);
+            check_owner(cluster_id, owner);
         })),
         vec![done_button(t("oneclient.common.done"), close)],
     );
