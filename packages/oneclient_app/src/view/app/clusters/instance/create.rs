@@ -211,7 +211,7 @@ impl Component for CreateInstanceModal {
             share_code: use_state(String::new),
             import_chosen: use_state(Vec::new),
             import_extra: use_state(Vec::new),
-            import_mode: use_state(|| ImportMode::Improve),
+            import_mode: use_state(|| ImportMode::AsIs),
             bundle_page: use_state(|| 0usize),
             import_picked: use_state(HashMap::new),
             import_bundles: use_state(HashMap::new),

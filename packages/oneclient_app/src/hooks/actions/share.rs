@@ -773,6 +773,23 @@ pub async fn load_setting_files(cluster_id: ClusterId) -> Vec<SettingFile> {
     }
 }
 
+pub async fn load_instance_export_tree(cluster_id: ClusterId) -> Vec<SettingFile> {
+    let Ok(state) = launcher::state() else {
+        return Vec::new();
+    };
+    match off_ui(async move {
+        oneclient_core::clusters::list_instance_export_tree(&state, cluster_id).await
+    })
+    .await
+    {
+        Ok(files) => files,
+        Err(err) => {
+            tracing::warn!(cluster_id, error = %err, "could not list the instance's files");
+            Vec::new()
+        }
+    }
+}
+
 pub async fn load_embedded_files(
     cluster_id: ClusterId,
     mode: ExportMode,

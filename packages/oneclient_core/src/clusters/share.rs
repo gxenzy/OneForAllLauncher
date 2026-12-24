@@ -239,6 +239,8 @@ pub struct ExportOptions {
     pub playtime: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_worlds: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embed_all: bool,
 }
 
 impl ExportOptions {
@@ -251,6 +253,7 @@ impl ExportOptions {
             left_out_files: BTreeSet::new(),
             playtime: false,
             include_worlds: false,
+            embed_all: false,
         }
     }
 
@@ -291,6 +294,12 @@ impl ExportOptions {
     #[must_use]
     pub fn with_worlds(mut self, include: bool) -> Self {
         self.include_worlds = include;
+        self
+    }
+
+    #[must_use]
+    pub fn with_embed_all(mut self, embed_all: bool) -> Self {
+        self.embed_all = embed_all;
         self
     }
 }
@@ -341,6 +350,78 @@ pub async fn list_setting_files(
         .files)
 }
 
+const TREE_SKIP_DIRS: &[&str] = &[
+    "logs",
+    "crash-reports",
+    "versions",
+    "libraries",
+    "assets",
+    "natives",
+    "bin",
+    "downloads",
+    ".fabric",
+    ".cache",
+    ".mixin.out",
+    ".index",
+    ".connector",
+    "oneconfig/backup",
+    "oneconfig/translations",
+    "oneconfig/sounds",
+];
+
+pub async fn list_instance_export_tree(
+    state: &Arc<LauncherState>,
+    cluster_id: i64,
+) -> LauncherResult<Vec<SettingFile>> {
+    let cluster = state.clusters.get(cluster_id).await?;
+    let game_dir = cluster.game_dir()?;
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut stack = vec![(game_dir.clone(), String::new())];
+        while let Some((dir, rel_prefix)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let rel = if rel_prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{rel_prefix}/{name}")
+                };
+                let lower = rel.to_ascii_lowercase();
+                if name.starts_with('.') || name.eq_ignore_ascii_case("session.lock") {
+                    continue;
+                }
+                if kind.is_dir() {
+                    if !TREE_SKIP_DIRS.contains(&lower.as_str()) {
+                        stack.push((entry.path(), rel));
+                    }
+                } else if kind.is_file() {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    out.push(SettingFile {
+                        path: rel,
+                        source: entry.path(),
+                        size,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out
+    })
+    .await
+    .map_err(|err| ContentError::InvalidData {
+        reason: format!("could not scan instance files: {err}"),
+    })?;
+    Ok(files)
+}
+
 pub async fn list_embedded_files(
     state: &Arc<LauncherState>,
     cluster_id: i64,
@@ -352,6 +433,7 @@ pub async fn list_embedded_files(
         &cluster,
         mode == ExportMode::Compatibility,
         Vec::new(),
+        false,
         &content,
     )
     .await;
@@ -374,8 +456,20 @@ async fn share_scope(
     cluster: &Cluster,
     compatible: bool,
     skip_types: Vec<ContentType>,
+    embed_all: bool,
     content: &ContentCtx,
 ) -> (Option<SharedModpack>, ShareScope) {
+    if embed_all {
+        return (
+            None,
+            ShareScope {
+                skip_bundles: false,
+                skip_modpack: false,
+                skip_types,
+                embed_all: true,
+            },
+        );
+    }
     let modpack = match cluster.linked_modpack_hash {
         Some(_) if compatible => None,
         Some(_) => modpacks::cluster_modpack(cluster.id, content)
@@ -396,6 +490,7 @@ async fn share_scope(
         skip_bundles: cluster.kind == ClusterKind::OneClient && !compatible,
         skip_modpack: modpack.is_some(),
         skip_types,
+        embed_all: false,
     };
     (modpack, scope)
 }
@@ -429,8 +524,14 @@ pub async fn export_cluster_with(
 
     let compatible =
         mode == ExportMode::Compatibility || options.skip_types.contains(&ContentType::Mod);
-    let (modpack, scope) =
-        share_scope(&cluster, compatible, options.skip_types.clone(), &content).await;
+    let (modpack, scope) = share_scope(
+        &cluster,
+        compatible,
+        options.skip_types.clone(),
+        options.embed_all,
+        &content,
+    )
+    .await;
     let kind = if compatible && cluster.kind == ClusterKind::OneClient {
         kind_for(cluster.mc_loader)
     } else {

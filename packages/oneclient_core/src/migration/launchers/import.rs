@@ -407,6 +407,7 @@ async fn populate(
         report.content_failed.extend(installed.report.failed);
         apply_linked_metadata(state, instance, cluster).await;
         drop_pack_files_removed_locally(cluster.id, scanned, &content).await?;
+        drop_pack_files_modified_locally(cluster.id, scanned, &content).await?;
         drop_skipped_pack_files(cluster.id, &choices.skip, &content).await?;
     }
 
@@ -557,6 +558,62 @@ async fn drop_pack_files_removed_locally(
         }
     }
 
+    Ok(())
+}
+
+/// If the source instance has a locally modified version of a modpack file
+/// (same folder & filename, different hash), drop the upstream modpack entry
+/// so the user's modified file is kept without duplication.
+async fn drop_pack_files_modified_locally(
+    cluster_id: i64,
+    scanned: &ScannedContent,
+    content: &ContentCtx,
+) -> LauncherResult<()> {
+    let mut local_by_name: HashMap<(ContentType, String), &str> = HashMap::new();
+    for file in &scanned.files {
+        if let Some(name) = file.path.file_name().and_then(|n| n.to_str()) {
+            local_by_name.insert(
+                (file.content_type, strip_disabled(name).to_ascii_lowercase()),
+                file.hash.as_str(),
+            );
+        }
+    }
+    if local_by_name.is_empty() {
+        return Ok(());
+    }
+
+    let content_types: HashMap<String, ContentType> =
+        PackageStore::list_linked_artifacts(cluster_id, content)
+            .await?
+            .into_iter()
+            .map(|artifact| (artifact.hash, artifact.content_type))
+            .collect();
+
+    let tracked = bundle_dao::list_bundle_tracked(&content.db, cluster_id).await?;
+    for row in tracked {
+        if row.bundle_name.as_deref() != Some(MODPACK_BUNDLE_NAME) {
+            continue;
+        }
+        let Some(&content_type) = content_types
+            .get(&row.hash)
+            .filter(|ty| CONTENT_FOLDERS.contains(ty))
+        else {
+            continue;
+        };
+        let key = (
+            content_type,
+            strip_disabled(&row.cluster_file_name).to_ascii_lowercase(),
+        );
+        if let Some(&local_hash) = local_by_name.get(&key)
+            && !local_hash.eq_ignore_ascii_case(&row.hash)
+        {
+            tracing::debug!(file = %row.cluster_file_name, "keeping locally modified file instead of upstream modpack copy");
+            if let Err(err) = remove_artifact_from_cluster(cluster_id, &row.hash, true, content).await
+            {
+                tracing::debug!(file = %row.cluster_file_name, error = %err, "could not drop modified modpack file");
+            }
+        }
+    }
     Ok(())
 }
 

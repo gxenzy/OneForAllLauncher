@@ -14,12 +14,13 @@ use super::export_files::EmbeddedFiles;
 use super::instance::{WideCard, wide_card};
 use crate::components::{
     Button, FileChoice, Icon, IconType, OverlayPopup, Spinner, TextInput, checkbox_labeled, note,
-    settings_file_picker,
+    settings_file_picker, tree_file_picker,
 };
 use crate::hooks::{
-    add_collaborator, try_cluster_worlds, use_cluster_worlds, use_folder_packs, cluster_content_items, load_collaborators, load_embedded_files,
-    load_owner_check, load_setting_files, measure_share, remove_collaborator, use_cluster,
-    use_cluster_content, use_debounced, use_dispatch, use_share_progress,
+    add_collaborator, cluster_content_items, load_collaborators, load_embedded_files,
+    load_instance_export_tree, load_owner_check, load_setting_files, measure_share,
+    remove_collaborator, try_cluster_worlds, use_cluster, use_cluster_content, use_cluster_worlds,
+    use_debounced, use_dispatch, use_folder_packs, use_share_progress,
 };
 use crate::i18n::{t, tf};
 use crate::state::{OwnerCheck, OwnerShare, ShareProgress, ShareReady};
@@ -74,6 +75,7 @@ const EXPORTED_TYPES: [(ContentType, IconType, &str, &str); 4] = [
 #[derive(Clone, Copy)]
 enum SaveStep {
     Content,
+    Tree,
     Format,
 }
 
@@ -369,9 +371,11 @@ impl Component for ExportInstanceModal {
         };
         let copied = use_state(|| None::<Copied>);
         let saving = use_state(|| None::<SaveStep>);
-        let file_mode = use_state(|| ExportMode::OneClient);
+        let file_mode = use_state(|| ExportMode::Compatibility);
         let types = [use_state(|| true), use_state(|| true), use_state(|| true), use_state(|| true)];
         let include_worlds = use_state(|| false);
+        let embed_all = use_state(|| true);
+        let tree = FileChoice::use_new();
         let playtime = use_state(|| false);
         let owner = use_state(|| OwnerCheck::Checking);
         use_side_effect(move || {
@@ -431,6 +435,8 @@ impl Component for ExportInstanceModal {
             chosen.set(Some(BTreeSet::new()));
             let mut files = picks.files.files;
             spawn(async move { files.set(Some(load_setting_files(cluster_id).await)) });
+            let mut tree_files = tree.files;
+            spawn(async move { tree_files.set(Some(load_instance_export_tree(cluster_id).await)) });
             check_owner(cluster_id, picks, owner);
         });
         let embeds_mode = if saving.read().is_some() {
@@ -460,19 +466,30 @@ impl Component for ExportInstanceModal {
             && !*team.open.read()
             && !*picks.embeds_open.read()
             && !matches!(*saving.read(), Some(SaveStep::Content))
-            && *picks.open.read();
+            && (*picks.open.read() || matches!(*saving.read(), Some(SaveStep::Tree)));
         let (body, footer) = match share {
             None if *team.open.read() => team_view(team, &owner.read()),
             None if *picks.embeds_open.read() => embeds_view(cluster_id, picks),
-            None if matches!(*saving.read(), Some(SaveStep::Content)) => {
-                content_view(&self.name, export_counts, worlds_count, types, include_worlds, saving, close.clone())
+            None if matches!(*saving.read(), Some(SaveStep::Content)) => content_view(
+                &self.name,
+                export_counts,
+                worlds_count,
+                types,
+                include_worlds,
+                saving,
+                close.clone(),
+            ),
+            None if matches!(*saving.read(), Some(SaveStep::Tree)) => {
+                tree_view(&self.name, tree, saving, close.clone())
             }
             None if saving.read().is_some() => save_view(
                 &self.name,
                 cluster_id,
                 picks,
+                tree,
                 types,
                 include_worlds,
+                embed_all,
                 file_mode,
                 playtime,
                 saving,
@@ -1204,6 +1221,11 @@ fn content_view(
         vec![
             Button::new()
                 .secondary()
+                .on_press(move |_| saving.set(Some(SaveStep::Tree)))
+                .text(t("oneclient.clusters.export.content.pick_files"))
+                .into_element(),
+            Button::new()
+                .secondary()
                 .on_press(move |_| {
                     for mut t in types {
                         t.set(true);
@@ -1223,13 +1245,56 @@ fn content_view(
     (body, footer)
 }
 
+fn tree_view(
+    name: &str,
+    tree: FileChoice,
+    mut saving: State<Option<SaveStep>>,
+    close: EventHandler<()>,
+) -> (Vec<Element>, Element) {
+    let body = vec![
+        dialog_header(
+            tile(
+                IconType::Download01,
+                TILE_SIZE,
+                colors::fg_primary(),
+                colors::component_bg(),
+            ),
+            tf("oneclient.clusters.export.title", &[&name]),
+            Some(t("oneclient.clusters.export.tree.description")),
+            None,
+            close,
+        ),
+        rect()
+            .vertical()
+            .width(Size::fill())
+            .height(Size::flex(1.))
+            .content(Content::Flex)
+            .spacing(10.)
+            .children(tree_file_picker(tree, true))
+            .into_element(),
+    ];
+    let footer = footer(
+        Some(back_button(move || saving.set(Some(SaveStep::Content)))),
+        vec![
+            Button::new()
+                .primary()
+                .on_press(move |_| saving.set(Some(SaveStep::Format)))
+                .text(t("oneclient.common.next"))
+                .into_element(),
+        ],
+    );
+    (body, footer)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn save_view(
     name: &str,
     cluster_id: i64,
     picks: Picks,
+    tree: FileChoice,
     types: [State<bool>; 4],
     include_worlds: State<bool>,
+    embed_all: State<bool>,
     mut file_mode: State<ExportMode>,
     playtime: State<bool>,
     mut saving: State<Option<SaveStep>>,
@@ -1297,6 +1362,11 @@ fn save_view(
         );
     }
     body.push(settings_card(picks, expanded));
+    if !expanded {
+        body.push(
+            checkbox_labeled(embed_all, t("oneclient.clusters.export.embed_all")).into_element(),
+        );
+    }
     if !expanded && chosen == ExportMode::OneClient {
         body.push(
             checkbox_labeled(playtime, t("oneclient.clusters.export.playtime")).into_element(),
@@ -1315,10 +1385,41 @@ fn save_view(
                         .filter(|(_, picked)| !*picked.peek())
                         .map(|((content_type, ..), _)| *content_type)
                         .collect();
-                    let options = picks
-                        .export_options(mode)
+                    let tree_left_out = tree.left_out();
+                    let mut left_out_content = picks.left_out_files();
+                    let mut left_out_settings = BTreeSet::new();
+                    for path in tree_left_out {
+                        let lower = path.to_ascii_lowercase();
+                        if lower.starts_with("mods/")
+                            || lower.starts_with("resourcepacks/")
+                            || lower.starts_with("shaderpacks/")
+                            || lower.starts_with("datapacks/")
+                        {
+                            left_out_content.insert(path);
+                        } else {
+                            left_out_settings.insert(path);
+                        }
+                    }
+                    let setting_choice = match picks.choice() {
+                        SettingsChoice::All if !left_out_settings.is_empty() => {
+                            SettingsChoice::AllExcept(left_out_settings)
+                        }
+                        SettingsChoice::Only(mut paths) if !left_out_settings.is_empty() => {
+                            paths.retain(|p| !left_out_settings.contains(p));
+                            SettingsChoice::Only(paths)
+                        }
+                        SettingsChoice::AllExcept(mut paths) if !left_out_settings.is_empty() => {
+                            paths.extend(left_out_settings);
+                            SettingsChoice::AllExcept(paths)
+                        }
+                        other => other,
+                    };
+                    let options = ExportOptions::new(mode)
+                        .with_setting_choice(setting_choice)
+                        .with_left_out_files(left_out_content)
                         .with_playtime(mode == ExportMode::OneClient && *playtime.peek())
                         .with_worlds(*include_worlds.peek())
+                        .with_embed_all(*embed_all.peek())
                         .without_types(skipped);
                     export.export_cluster(cluster_id, options);
                     close_export.call(());

@@ -180,6 +180,270 @@ pub fn note(text: impl Into<String>, size: f32) -> Element {
         .into_element()
 }
 
+pub fn tree_file_picker(choice: FileChoice, fill: bool) -> Vec<Element> {
+    let files = match choice.files.read().clone() {
+        None => return vec![note(t("oneclient.components.settings_files.loading"), 12.5)],
+        Some(files) if files.is_empty() => {
+            return vec![note(t("oneclient.components.settings_files.empty"), 12.5)];
+        }
+        Some(files) => files,
+    };
+    let search = TextInput::new(choice.query)
+        .search()
+        .clearable()
+        .width(Size::fill())
+        .placeholder(t("oneclient.components.settings_files.search"))
+        .leading(
+            Icon::new(IconType::SearchMd)
+                .size(16.)
+                .color(colors::fg_secondary())
+                .into_element(),
+        )
+        .into_element();
+
+    vec![search, file_choice_header(choice), tree_list(choice, files, fill)]
+}
+
+#[derive(Default)]
+struct TreeDir {
+    children: BTreeMap<String, TreeDir>,
+    files: Vec<usize>,
+    all_files: Vec<usize>,
+}
+
+enum TreeRow {
+    Dir {
+        key: String,
+        name: String,
+        depth: usize,
+        file_indices: Vec<usize>,
+    },
+    File {
+        file_idx: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+fn insert_tree_file(node: &mut TreeDir, parts: &[&str], file_idx: usize) {
+    node.all_files.push(file_idx);
+    if parts.len() <= 1 {
+        node.files.push(file_idx);
+    } else {
+        let child = node.children.entry(parts[0].to_string()).or_default();
+        insert_tree_file(child, &parts[1..], file_idx);
+    }
+}
+
+fn flatten_tree(
+    node: &TreeDir,
+    prefix: &str,
+    depth: usize,
+    expanded: &BTreeSet<String>,
+    searching: bool,
+    out: &mut Vec<TreeRow>,
+    files: &[SettingFile],
+) {
+    for (dir_name, child) in &node.children {
+        let key = if prefix.is_empty() {
+            dir_name.clone()
+        } else {
+            format!("{prefix}/{dir_name}")
+        };
+        let is_open = searching || expanded.contains(&key);
+        out.push(TreeRow::Dir {
+            key: key.clone(),
+            name: dir_name.clone(),
+            depth,
+            file_indices: child.all_files.clone(),
+        });
+        if is_open {
+            flatten_tree(child, &key, depth + 1, expanded, searching, out, files);
+        }
+    }
+    for &idx in &node.files {
+        let name = files[idx]
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&files[idx].path)
+            .to_string();
+        out.push(TreeRow::File {
+            file_idx: idx,
+            name,
+            depth,
+        });
+    }
+}
+
+fn tree_list(choice: FileChoice, files: Vec<SettingFile>, fill: bool) -> Element {
+    let query = choice.query.read().trim().to_lowercase();
+    let searching = !query.is_empty();
+    let mut root = TreeDir::default();
+    for (idx, file) in files.iter().enumerate() {
+        if searching && !file.path.to_lowercase().contains(&query) {
+            continue;
+        }
+        let parts: Vec<&str> = file.path.split('/').collect();
+        insert_tree_file(&mut root, &parts, idx);
+    }
+    if root.all_files.is_empty() {
+        return note(t("oneclient.components.settings_files.no_match"), 12.5);
+    }
+    let expanded = choice.expanded.read().clone();
+    let mut rows = Vec::new();
+    flatten_tree(&root, "", 0, &expanded, searching, &mut rows, &files);
+
+    let files = Rc::new(files);
+    let rows = Rc::new(rows);
+    let count = rows.len();
+    let scroll = ScrollArea::new().width(Size::fill());
+    let scroll = if fill {
+        scroll.height(Size::fill())
+    } else {
+        scroll.height(Size::Inner).max_height(Size::px(LIST_HEIGHT))
+    };
+
+    rect()
+        .width(Size::fill())
+        .height(if fill { Size::flex(1.) } else { Size::Inner })
+        .corner_radius(rounded(10.))
+        .background(colors::page())
+        .border(border_all_color(1., colors::component_border()))
+        .overflow(Overflow::Clip)
+        .child(
+            scroll
+                .padding(Gaps::new_all(4.))
+                .lazy(count, ROW_HEIGHT, ROW_GAP, move |i| match &rows[i] {
+                    TreeRow::Dir {
+                        key,
+                        name,
+                        depth,
+                        file_indices,
+                    } => {
+                        let total = file_indices.len();
+                        let picked = file_indices
+                            .iter()
+                            .filter(|&&idx| choice.is_chosen(&files[idx].path))
+                            .count();
+                        let mark = match picked {
+                            0 => Mark::Off,
+                            n if n == total => Mark::On,
+                            _ => Mark::Some,
+                        };
+                        let paths: Vec<String> = file_indices
+                            .iter()
+                            .map(|&idx| files[idx].path.clone())
+                            .collect();
+                        let is_open = searching || expanded.contains(key);
+                        let key_clone = key.clone();
+                        let mut open = choice.expanded;
+                        let indent = 8. + (*depth as f32) * 16.;
+                        let count_text = if picked == total {
+                            format!("{total}")
+                        } else {
+                            format!("{picked}/{total}")
+                        };
+
+                        rect()
+                            .horizontal()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .content(Content::Flex)
+                            .cross_align(Alignment::Center)
+                            .spacing(8.)
+                            .padding(Gaps::new(0., 10., 0., indent))
+                            .corner_radius(rounded(8.))
+                            .maybe(is_open, |row| row.background(colors::component_bg()))
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |_| {
+                                let mut keys = open.read().clone();
+                                if !keys.remove(&key_clone) {
+                                    keys.insert(key_clone.clone());
+                                }
+                                open.set(keys);
+                            })
+                            .child(tick(mark).on_press(move |e: Event<PressEventData>| {
+                                e.stop_propagation();
+                                choice.set_many(paths.clone(), mark != Mark::On);
+                            }))
+                            .child(
+                                Icon::new(if is_open {
+                                    IconType::ChevronDown
+                                } else {
+                                    IconType::ChevronRight
+                                })
+                                .size(14.)
+                                .color(colors::fg_secondary()),
+                            )
+                            .child(
+                                label()
+                                    .text(name.clone())
+                                    .width(Size::flex(1.))
+                                    .font_size(text_size(13.5))
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(colors::fg_primary()),
+                            )
+                            .child(
+                                label()
+                                    .text(count_text)
+                                    .font_size(text_size(12.))
+                                    .color(colors::fg_secondary()),
+                            )
+                            .into_element()
+                    }
+                    TreeRow::File {
+                        file_idx,
+                        name,
+                        depth,
+                    } => {
+                        let file = &files[*file_idx];
+                        let selected = choice.is_chosen(&file.path);
+                        let toggled = file.path.clone();
+                        let indent = 28. + (*depth as f32) * 16.;
+                        let size_text = crate::utils::format_size(file.size);
+
+                        rect()
+                            .horizontal()
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .content(Content::Flex)
+                            .cross_align(Alignment::Center)
+                            .spacing(8.)
+                            .padding(Gaps::new(0., 10., 0., indent))
+                            .corner_radius(rounded(8.))
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |_| choice.toggle(&toggled))
+                            .child(tick(if selected { Mark::On } else { Mark::Off }))
+                            .child(
+                                label()
+                                    .text(name.clone())
+                                    .width(Size::flex(1.))
+                                    .font_size(text_size(13.))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(if selected {
+                                        colors::fg_primary()
+                                    } else {
+                                        colors::fg_secondary()
+                                    }),
+                            )
+                            .child(
+                                label()
+                                    .text(size_text)
+                                    .font_size(text_size(11.5))
+                                    .font_family(theme::mono_font())
+                                    .color(colors::fg_secondary()),
+                            )
+                            .into_element()
+                    }
+                }),
+        )
+        .into_element()
+}
+
 pub fn settings_file_picker(choice: FileChoice, fill: bool) -> Vec<Element> {
     let files = match choice.files.read().clone() {
         None => return vec![note(t("oneclient.components.settings_files.loading"), 12.5)],

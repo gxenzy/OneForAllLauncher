@@ -202,6 +202,7 @@ pub struct ShareScope {
     pub skip_bundles: bool,
     pub skip_modpack: bool,
     pub skip_types: Vec<ContentType>,
+    pub embed_all: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -370,13 +371,8 @@ pub async fn collect_share_content(
 
     let mut rows = artifact_dao::list_cluster_artifacts_detailed(&ctx.db, cluster_id).await?;
     rows.sort_by_key(|row| row.enabled == 0);
+    let mut db_by_path: HashMap<String, _> = HashMap::new();
     for row in rows {
-        if tracked
-            .get(&row.hash)
-            .is_some_and(|bundle| referenced(bundle))
-        {
-            continue;
-        }
         let Some(content_type) =
             ContentType::from_repr(row.content_type as u8).filter(|content_type| {
                 shareable(*content_type) && !scope.skip_types.contains(content_type)
@@ -385,23 +381,140 @@ pub async fn collect_share_content(
             continue;
         };
         let path = share_path(content_type, &row.cluster_file_name);
-        let file_name = path[content_type.folder_name().len() + 1..].to_string();
-        if !is_safe_relative_path(&path) || !seen.insert(path.clone()) {
+        if is_safe_relative_path(&path) {
+            db_by_path.entry(path).or_insert((row, content_type));
+        }
+    }
+
+    // Scan the actual instance directory on disk FIRST so modified files,
+    // datapacks (including nested subfolders like datapacks/extra/*), and
+    // unzipped folder packs are never shadowed or replaced by stale DB/Modrinth links.
+    if let Ok(cluster) = PackageStore::get_cluster(cluster_id, ctx).await
+        && let Ok(game_dir) =
+            oneclient_common::paths::cluster_game_dir(&cluster.folder_name, cluster.is_isolated())
+    {
+        for content_type in [
+            ContentType::Mod,
+            ContentType::ResourcePack,
+            ContentType::Shader,
+            ContentType::DataPack,
+        ] {
+            if scope.skip_types.contains(&content_type) {
+                continue;
+            }
+            let dir = game_dir.join(content_type.folder_name());
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut stack = vec![dir.clone()];
+            while let Some(current) = stack.pop() {
+                let Ok(mut entries) = polyio::read_dir(&current).await else {
+                    continue;
+                };
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let entry_path = entry.path();
+                    let Ok(meta) = polyio::stat(&entry_path).await else {
+                        continue;
+                    };
+                    let Some(raw_name) = entry.file_name().to_str().map(str::to_string) else {
+                        continue;
+                    };
+                    if raw_name.eq_ignore_ascii_case(".index")
+                        || raw_name.eq_ignore_ascii_case(".connector")
+                        || raw_name.eq_ignore_ascii_case("session.lock")
+                    {
+                        continue;
+                    }
+                    if meta.is_dir() {
+                        stack.push(entry_path);
+                        continue;
+                    }
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    let Ok(rel_to_type) = entry_path.strip_prefix(&dir) else {
+                        continue;
+                    };
+                    let rel_str = rel_to_type.to_string_lossy().replace('\\', "/");
+                    let is_nested = rel_str.contains('/');
+                    let path = format!("{}/{}", content_type.folder_name(), rel_str);
+                    let file_name = rel_str;
+                    if !is_safe_relative_path(&path) || !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    let Ok(hash) = polyio::sha1_file(&entry_path).await else {
+                        continue;
+                    };
+                    let norm_hash = polyio::normalize_hash(&hash);
+                    let db_match = db_by_path.get(&path).filter(|(row, _)| {
+                        polyio::normalize_hash(&row.hash) == norm_hash
+                    });
+                    if !scope.embed_all
+                        && let Some((row, _)) = db_match
+                        && tracked.get(&row.hash).is_some_and(|bundle| referenced(bundle))
+                    {
+                        continue;
+                    }
+                    let known_url = if scope.embed_all || is_nested {
+                        None
+                    } else if let Some((row, ct)) = db_match {
+                        let artifact = artifact_dao::get_artifact_by_hash(&ctx.db, &row.hash)
+                            .await
+                            .ok()
+                            .flatten();
+                        match (&artifact, row.provider, &row.project_id, &row.version_id) {
+                            (Some(artifact), Some(provider), Some(project_id), Some(version_id))
+                                if provider == ProviderId::Modrinth as i64 =>
+                            {
+                                modrinth_cache_url(artifact, *ct, project_id, version_id)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let enabled = !raw_name.to_ascii_lowercase().ends_with(".disabled");
+                    candidates.push(Candidate {
+                        path,
+                        file_name,
+                        hash: norm_hash,
+                        enabled,
+                        local: Some((entry_path, meta.len())),
+                        known_url,
+                    });
+                }
+            }
+        }
+    }
+
+    for (path, (row, content_type)) in db_by_path {
+        if !seen.insert(path.clone()) {
             continue;
         }
-
+        if !scope.embed_all
+            && tracked
+                .get(&row.hash)
+                .is_some_and(|bundle| referenced(bundle))
+        {
+            continue;
+        }
+        let file_name = path[content_type.folder_name().len() + 1..].to_string();
         let artifact = artifact_dao::get_artifact_by_hash(&ctx.db, &row.hash).await?;
         let local = match &artifact {
             Some(artifact) => local_file(artifact).await,
             None => None,
         };
-        let known_url = match (&artifact, row.provider, &row.project_id, &row.version_id) {
-            (Some(artifact), Some(provider), Some(project_id), Some(version_id))
-                if provider == ProviderId::Modrinth as i64 =>
-            {
-                modrinth_cache_url(artifact, content_type, project_id, version_id)
+        let known_url = if scope.embed_all {
+            None
+        } else {
+            match (&artifact, row.provider, &row.project_id, &row.version_id) {
+                (Some(artifact), Some(provider), Some(project_id), Some(version_id))
+                    if provider == ProviderId::Modrinth as i64 =>
+                {
+                    modrinth_cache_url(artifact, content_type, project_id, version_id)
+                }
+                _ => None,
             }
-            _ => None,
         };
         candidates.push(Candidate {
             path,
@@ -413,78 +526,55 @@ pub async fn collect_share_content(
         });
     }
 
-    if let Ok(cluster) = PackageStore::get_cluster(cluster_id, ctx).await
-        && let Ok(game_dir) =
-            oneclient_common::paths::cluster_game_dir(&cluster.folder_name, cluster.is_isolated())
-    {
-        for content_type in [ContentType::Mod, ContentType::ResourcePack, ContentType::Shader] {
-            if scope.skip_types.contains(&content_type) {
-                continue;
-            }
-            let dir = game_dir.join(content_type.folder_name());
-            let Ok(mut entries) = polyio::read_dir(&dir).await else {
-                continue;
-            };
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let entry_path = entry.path();
-                let Ok(meta) = polyio::stat(&entry_path).await else {
-                    continue;
-                };
-                if !meta.is_file() {
-                    continue;
-                }
-                let Some(raw_name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                let path = share_path(content_type, &raw_name);
-                let file_name = path[content_type.folder_name().len() + 1..].to_string();
-                if !is_safe_relative_path(&path) || !seen.insert(path.clone()) {
-                    continue;
-                }
-                let Ok(hash) = polyio::sha1_file(&entry_path).await else {
-                    continue;
-                };
-                let enabled = !raw_name.to_ascii_lowercase().ends_with(".disabled");
-                candidates.push(Candidate {
-                    path,
-                    file_name,
-                    hash: polyio::normalize_hash(&hash),
-                    enabled,
-                    local: Some((entry_path, meta.len())),
-                    known_url: None,
-                });
-            }
-        }
-    }
-
     content.scanned_bytes = candidates
         .iter()
         .map(|candidate| weight(candidate.local.as_ref().map_or(0, |(_, size)| *size)))
         .sum();
     let mut meter = ExportMeter::new(progress, 0, content.scanned_bytes * 2);
 
-    let unknown: Vec<FileIdentity> = candidates
-        .iter()
-        .filter(|candidate| candidate.known_url.is_none())
-        .map(|candidate| FileIdentity::from_sha1(&candidate.hash))
-        .collect();
-    let found = ctx
-        .providers
-        .lookup_versions(&unknown, ctx)
-        .await
-        .inspect_err(|err| {
-            tracing::debug!(files = unknown.len(), error = %err, "could not look up downloads for exported files");
-        })
-        .unwrap_or_default();
+    let unknown: Vec<FileIdentity> = if scope.embed_all {
+        Vec::new()
+    } else {
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.known_url.is_none()
+                    && !candidate
+                        .path
+                        .split_once('/')
+                        .is_some_and(|(_, rest)| rest.contains('/'))
+            })
+            .map(|candidate| FileIdentity::from_sha1(&candidate.hash))
+            .collect()
+    };
+    let found = if unknown.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.providers
+            .lookup_versions(&unknown, ctx)
+            .await
+            .inspect_err(|err| {
+                tracing::debug!(files = unknown.len(), error = %err, "could not look up downloads for exported files");
+            })
+            .unwrap_or_default()
+    };
 
     for candidate in candidates {
         meter.advance(candidate.size());
 
-        let download = match &candidate.known_url {
-            Some(url) => Some((url.clone(), candidate.size())),
-            None => found
-                .get(&candidate.hash)
-                .and_then(|(_, version)| version_download(version, &candidate.hash)),
+        let is_nested = candidate
+            .path
+            .split_once('/')
+            .is_some_and(|(_, rest)| rest.contains('/'));
+        let download = if scope.embed_all || is_nested {
+            None
+        } else {
+            match &candidate.known_url {
+                Some(url) => Some((url.clone(), candidate.size())),
+                None => found
+                    .get(&candidate.hash)
+                    .and_then(|(_, version)| version_download(version, &candidate.hash)),
+            }
         };
         let (source, size) = match (download, candidate.local) {
             (Some((url, size)), local) => (

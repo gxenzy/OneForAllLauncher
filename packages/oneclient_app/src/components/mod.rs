@@ -167,7 +167,7 @@ pub use screenshot_viewer::{ScreenshotViewer, copy_screenshot, screenshot_contex
 pub use scrollview::{LazySection, ScrollArea, ScrollAreaCtx};
 pub(crate) use scrollview::{corrected_scroll, normalize_wheel_delta};
 pub use segmented_control::{Segment, SegmentedControl};
-pub use settings_files::{FileChoice, file_choice_header, note, settings_file_picker};
+pub use settings_files::{FileChoice, file_choice_header, note, settings_file_picker, tree_file_picker};
 pub use spinner::{Spinner, centered_spinner};
 pub use splash_curtain::SplashCurtain;
 pub use status_bar::StatusBar;
