@@ -25,9 +25,8 @@ struct MmcComponent {
     version: Option<String>,
 }
 
-fn find_mmc_entry(names: &[String]) -> Option<(String, String)> {
+fn find_mmc_entry<'a>(names: impl Iterator<Item = &'a String>) -> Option<(String, String)> {
     let mut candidates: Vec<(usize, String, String)> = names
-        .iter()
         .filter_map(|raw| {
             let norm = raw.replace('\\', "/");
             if norm == MMC_PACK {
@@ -86,7 +85,7 @@ pub(super) async fn parse(path: &Path) -> ContentResult<ModpackManifest> {
     let (loader, loader_version) = detect_loader(&mmc.components);
 
     let cfg_entry = format!("{root_prefix}{INSTANCE_CFG}");
-    let cfg_text = if cursor.names().iter().any(|n| n.replace('\\', "/") == cfg_entry) {
+    let cfg_text = if cursor.names().any(|n| n.replace('\\', "/") == cfg_entry) {
         cursor
             .read(&cfg_entry)
             .await
@@ -125,9 +124,9 @@ pub(super) async fn parse(path: &Path) -> ContentResult<ModpackManifest> {
 
     let mc_prefix = format!("{root_prefix}minecraft/");
     let dot_mc_prefix = format!("{root_prefix}.minecraft/");
-    let override_prefixes = if cursor.names().iter().any(|n| n.replace('\\', "/").starts_with(&mc_prefix)) {
+    let override_prefixes = if cursor.names().any(|n| n.replace('\\', "/").starts_with(&mc_prefix)) {
         vec![mc_prefix]
-    } else if cursor.names().iter().any(|n| n.replace('\\', "/").starts_with(&dot_mc_prefix)) {
+    } else if cursor.names().any(|n| n.replace('\\', "/").starts_with(&dot_mc_prefix)) {
         vec![dot_mc_prefix]
     } else {
         vec![root_prefix]
