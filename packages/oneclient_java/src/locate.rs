@@ -90,6 +90,14 @@ fn internal_locate_java() -> Vec<PathBuf> {
             paths.push(profile.join(".m2").join("wrapper").join("dists"));
             paths.push(profile.join("scoop").join("apps"));
         }
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            let programs = local_app_data.join("Programs");
+            paths.push(programs.join("Microsoft"));
+            paths.push(programs.join("Eclipse Adoptium"));
+            paths.push(programs.join("Java"));
+            paths.push(programs.join("Zulu"));
+            paths.push(programs.join("Amazon Corretto"));
+        }
         paths
     };
 
