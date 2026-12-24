@@ -70,9 +70,12 @@ jobs:
               print(f"ONEFORALL_BUNDLED_EOS_JAR={jar.resolve()}", file=env)
           PYCODE
 
-      - name: Run unit tests (oneclient_content)
+      - name: Run unit tests (content, java, migration)
         shell: bash
-        run: cargo test --locked -p oneclient_content
+        run: |
+          cargo test --locked -p oneclient_content
+          cargo test --locked -p oneclient_java
+          cargo test --locked -p oneclient_core --lib migration
 
       - name: Build release binary
         shell: bash
