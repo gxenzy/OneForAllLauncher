@@ -2997,5 +2997,9 @@
   "fork.wardrobe.outfit_name": "Outfit %s",
   "fork.wardrobe.restore_skin": "Use default skin",
   "fork.wardrobe.skin_import_note": "Save this skin to this account and wear it the next time you launch.",
-  "fork.wardrobe.unavailable": "Some saved PNG files are missing or invalid. Remove or replace those entries."
+  "fork.wardrobe.unavailable": "Some saved PNG files are missing or invalid. Remove or replace those entries.",
+  "oneclient.cluster.datapacks.title": "Data packs",
+  "oneclient.cluster.datapacks.scope.global": "Cluster (datapacks/)",
+  "oneclient.cluster.package_manager.noun.data_pack.one": "data pack",
+  "oneclient.cluster.package_manager.noun.data_pack.other": "data packs"
 }

@@ -10,7 +10,8 @@ use crate::state::LauncherServices;
 
 pub(super) const STASH_DIR: &str = "resourcepacks-disabled";
 const SHADER_STASH_DIR: &str = "shaderpacks-disabled";
-pub(super) const STASH_DIRS: [&str; 2] = [STASH_DIR, SHADER_STASH_DIR];
+const DATAPACK_STASH_DIR: &str = "datapacks-disabled";
+pub(super) const STASH_DIRS: [&str; 3] = [STASH_DIR, SHADER_STASH_DIR, DATAPACK_STASH_DIR];
 const PACK_META: &str = "pack.mcmeta";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,7 @@ fn stash_dir(root: &Path, content_type: ContentType) -> PathBuf {
     let packs = packs_dir(root, content_type);
     let stash = match content_type {
         ContentType::Shader => SHADER_STASH_DIR,
+        ContentType::DataPack => DATAPACK_STASH_DIR,
         _ => STASH_DIR,
     };
     polyio::canonicalize(&packs)
@@ -146,7 +148,7 @@ async fn is_zip_pack(path: &Path) -> bool {
 
 async fn is_folder_pack(path: &Path, content_type: ContentType) -> bool {
     match content_type {
-        ContentType::ResourcePack => tokio::fs::metadata(path.join(PACK_META))
+        ContentType::ResourcePack | ContentType::DataPack => tokio::fs::metadata(path.join(PACK_META))
             .await
             .is_ok_and(|meta| meta.is_file()),
         ContentType::Shader => tokio::fs::metadata(path.join("shaders"))
@@ -456,5 +458,30 @@ mod tests {
             .unwrap();
         assert!(packs_dir(&shared, sh).join("Same.zip").is_file());
         assert!(stash_dir(&own, sh).join("Same.zip").is_file());
+    }
+
+    #[tokio::test]
+    async fn datapack_folders_and_zips_list_and_toggle_in_datapacks_stash() {
+        let game = polyio::tempdir().await.unwrap();
+        let game = game.dir_path();
+        let dp = ContentType::DataPack;
+        let packs = packs_dir(game, dp);
+        let roots = [game.to_path_buf()];
+        pack(&packs, "TerralithFolder", r#"{"pack":{"pack_format":48,"description":"Worldgen"}}"#);
+        std::fs::write(packs.join("Peakverse-Fixes-DP.zip"), b"zip").unwrap();
+
+        let listed = list_in(&roots, dp, Some(&HashSet::new())).await;
+        assert_eq!(listed.len(), 2);
+
+        set_enabled_in(&roots, dp, "Peakverse-Fixes-DP.zip", false, Some(&HashSet::new()))
+            .await
+            .unwrap();
+        assert!(stash_dir(game, dp).join("Peakverse-Fixes-DP.zip").is_file());
+        assert!(!packs.join("Peakverse-Fixes-DP.zip").exists());
+
+        set_enabled_in(&roots, dp, "Peakverse-Fixes-DP.zip", true, Some(&HashSet::new()))
+            .await
+            .unwrap();
+        assert!(packs.join("Peakverse-Fixes-DP.zip").is_file());
     }
 }

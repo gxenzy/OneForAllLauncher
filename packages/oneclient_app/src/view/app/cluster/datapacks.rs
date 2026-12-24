@@ -3,13 +3,16 @@ use std::path::PathBuf;
 
 use freya::prelude::*;
 use freya::router::RouterContext;
+use oneclient_content::packages::ContentType;
 use oneclient_core::{DataPackInfo, PackIcon};
 
 use crate::components::{Button, CardLayout, ContextMenu, Dropdown, Icon, IconType};
 use crate::hooks::{
-    add_world_datapacks, delete_world_datapack, query_is_loading, spawn_world_task,
-    try_cluster_worlds, try_world_datapacks, use_cluster, use_cluster_worlds, use_datapack_world,
-    use_dispatch, use_view_state, use_world_datapacks,
+    add_world_datapacks, bundle_overrides_map, bundles_with_status_items, cluster_content_items,
+    delete_world_datapack, query_is_loading, spawn_world_task, stale_hashes, try_cluster_worlds,
+    try_world_datapacks, use_bundle_overrides, use_bundles_with_status, use_cluster,
+    use_cluster_content, use_cluster_worlds, use_datapack_world, use_dispatch, use_folder_packs,
+    use_package_updates, use_view_state, use_world_datapacks,
 };
 use crate::i18n::{t, tf};
 use crate::layout::cluster_content;
@@ -22,9 +25,14 @@ use super::folder_list::{
     matches_search, notify_in_use, search_input, toolbar_action, toolbar_panel,
     use_game_folder_in_use,
 };
-use super::package_manager::{copy_list_button, empty_hint, empty_shell, empty_title};
+use super::package_manager::{
+    PackageManager, bundle_categories, bundle_packages, copy_list_button, empty_hint,
+    empty_shell, empty_title, folder_pack_rows, use_content_meta,
+};
+use super::textures::PacksFolderWatch;
 
-const WORLD_PICKER_W: f32 = 220.;
+const WORLD_PICKER_W: f32 = 240.;
+const GLOBAL_SCOPE_KEY: &str = "";
 
 #[derive(PartialEq)]
 pub struct ClusterDataPacks {
@@ -66,17 +74,26 @@ impl Component for ClusterDataPacks {
 
         let worlds_query = use_cluster_worlds(cluster_id);
         let worlds = try_cluster_worlds(&worlds_query).unwrap_or_default();
-        let names: Vec<String> = worlds.iter().map(|w| w.folder_name.clone()).collect();
+        let world_names: Vec<String> = worlds.iter().map(|w| w.folder_name.clone()).collect();
 
         let mut remembered = use_datapack_world();
-        let current = remembered
+        let selected_world = remembered
             .read()
             .get(&cluster_id)
-            .filter(|name| names.contains(name))
-            .cloned()
-            .or_else(|| names.first().cloned());
+            .filter(|name| !name.is_empty() && world_names.contains(name))
+            .cloned();
 
-        let packs_query = use_world_datapacks(cluster_id, current.clone().unwrap_or_default());
+        let content = use_cluster_content(cluster_id, ContentType::DataPack);
+        let bundles = use_bundles_with_status(cluster_id);
+        let overrides = use_bundle_overrides(cluster_id);
+        let updates = use_package_updates(cluster_id);
+        let folder_packs = use_folder_packs(cluster_id, ContentType::DataPack);
+        let bundle_items = bundles_with_status_items(&bundles);
+        let content_items = cluster_content_items(&content);
+        let meta = use_content_meta(&content_items, &bundle_items, ContentType::DataPack);
+
+        let packs_query =
+            use_world_datapacks(cluster_id, selected_world.clone().unwrap_or_default());
         let dispatch = use_dispatch();
         let in_use = use_game_folder_in_use(cluster.as_ref());
         let search = use_state(String::new);
@@ -89,25 +106,64 @@ impl Component for ClusterDataPacks {
         };
         let card_layout = CardLayout::from(*layout.read());
 
-        let Some(world) = current else {
-            let empty = (!query_is_loading(&worlds_query)).then(|| {
-                empty_shell(IconType::Globe01)
-                    .child(empty_title(t(
-                        "oneclient.cluster.datapacks.no_worlds.title",
-                    )))
-                    .child(empty_hint(t("oneclient.cluster.datapacks.no_worlds.hint")))
-                    .into_element()
-            });
-            return cluster_content()
-                .child(toolbar_panel(None, vec![layout_toggle(layout)]))
-                .child(content_box(
-                    0,
-                    card_layout,
-                    PACKAGE_ROWS,
-                    |_| rect().into_element(),
-                    empty,
-                    Vec::new(),
-                ))
+        let global_label = t("oneclient.cluster.datapacks.scope.global").to_string();
+        let mut scope_labels = Vec::with_capacity(world_names.len() + 1);
+        scope_labels.push(global_label.clone());
+        scope_labels.extend(world_names.iter().cloned());
+
+        let picker_names = world_names.clone();
+        let current_label = selected_world.clone().unwrap_or(global_label);
+        let scope_picker = (!world_names.is_empty()).then(|| {
+            Dropdown::new(current_label, scope_labels)
+                .width(Size::px(WORLD_PICKER_W))
+                .height(Size::px(34.))
+                .leading(
+                    Icon::new(IconType::Globe01)
+                        .size(14.)
+                        .color(colors::fg_secondary()),
+                )
+                .on_select(move |idx: usize| {
+                    if idx == 0 {
+                        remembered
+                            .write()
+                            .insert(cluster_id, GLOBAL_SCOPE_KEY.to_string());
+                    } else if let Some(name) = picker_names.get(idx - 1) {
+                        remembered.write().insert(cluster_id, name.clone());
+                    }
+                })
+                .into_element()
+        });
+
+        let Some(world) = selected_world else {
+            let all_categories = bundle_categories(&bundle_items);
+            let mut items = bundle_packages(
+                content_items,
+                &bundle_items,
+                &bundle_overrides_map(&overrides),
+                &meta,
+                &stale_hashes(&updates),
+                ContentType::DataPack,
+            );
+            items.extend(folder_pack_rows(folder_packs));
+
+            let mut root = cluster_content()
+                .child(PacksFolderWatch::new(&cluster, ContentType::DataPack));
+            if let Some(picker) = scope_picker {
+                root = root.child(toolbar_panel(Some(picker), Vec::new()));
+            }
+            return root
+                .child(
+                    PackageManager::new(
+                        t("oneclient.cluster.datapacks.title"),
+                        t("oneclient.cluster.package_manager.noun.data_pack.other"),
+                        "datapack",
+                        ContentType::DataPack,
+                        cluster_id,
+                        items,
+                        all_categories,
+                    )
+                    .into_element(),
+                )
                 .into_element();
         };
 
@@ -183,7 +239,7 @@ impl Component for ClusterDataPacks {
                                         browse(cluster_id, browse_world.clone(), remembered)
                                     })
                                     .child(Icon::new(IconType::SearchMd).size(14.))
-                                    .text(t("oneclient.cluster.package_manager.browse_content"))
+                                    .text(t("oneclient.common.browse"))
                             })
                             .child(
                                 Button::new()
@@ -195,8 +251,8 @@ impl Component for ClusterDataPacks {
                                             add_dispatch.clone(),
                                         )
                                     })
-                                    .child(Icon::new(IconType::FilePlus02).size(14.))
-                                    .text(t("oneclient.cluster.package_manager.add_from_file")),
+                                    .child(Icon::new(IconType::Plus).size(14.))
+                                    .text(t("oneclient.cluster.datapacks.add")),
                             ),
                     )
                     .into_element(),
@@ -207,28 +263,9 @@ impl Component for ClusterDataPacks {
                     .child(empty_title(t(
                         "oneclient.cluster.datapacks.search_empty.title",
                     )))
-                    .child(empty_hint(t(
-                        "oneclient.cluster.package_manager.search_empty.hint",
-                    )))
                     .into_element(),
             )
         };
-
-        let picker_names = names.clone();
-        let picker = Dropdown::new(world.clone(), names)
-            .width(Size::px(WORLD_PICKER_W))
-            .height(Size::px(34.))
-            .leading(
-                Icon::new(IconType::Globe01)
-                    .size(14.)
-                    .color(colors::fg_secondary()),
-            )
-            .on_select(move |idx: usize| {
-                if let Some(name) = picker_names.get(idx) {
-                    remembered.write().insert(cluster_id, name.clone());
-                }
-            })
-            .into_element();
 
         let add_world = world.clone();
         let add_dispatch = dispatch.clone();
@@ -324,7 +361,7 @@ impl Component for ClusterDataPacks {
         });
 
         cluster_content()
-            .child(toolbar_panel(Some(picker), controls))
+            .child(toolbar_panel(scope_picker, controls))
             .child(content_box(
                 packs.len(),
                 card_layout,
