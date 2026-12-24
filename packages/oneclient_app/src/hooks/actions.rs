@@ -18,8 +18,8 @@ pub use oneclient_core::busy::{exporting, modpack_job_running, update_check_runn
 mod release_migration;
 mod share;
 pub use share::{
-    add_collaborator, load_collaborators, load_embedded_files, load_is_shared, load_owner_check,
-    load_setting_files, measure_share, remove_collaborator,
+    add_collaborator, load_collaborators, load_embedded_files, load_instance_export_tree,
+    load_is_shared, load_owner_check, load_setting_files, measure_share, remove_collaborator,
 };
 
 use std::collections::HashMap;
