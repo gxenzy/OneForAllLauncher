@@ -3007,8 +3007,10 @@
   "oneclient.clusters.export.files.section.data_packs": "Data packs",
   "oneclient.clusters.export.content.worlds": "Worlds",
   "oneclient.clusters.export.content.worlds.blurb": "Singleplayer saves in this instance.",
-  "oneclient.clusters.export.content.full_backup": "Select All",
+  "oneclient.clusters.export.content.full_backup": "Full Backup",
   "oneclient.clusters.export.content.pick_files": "Pick files & folders...",
+  "oneclient.clusters.export.preset.standard": "Modpack Standard",
+  "oneclient.clusters.export.summary.selected_files": "Selected files",
   "oneclient.clusters.export.tree.description": "Check or uncheck any folder or file to include in the export.",
   "oneclient.clusters.export.embed_all": "Embed all local & modified files (don't fetch from Modrinth)"
 }

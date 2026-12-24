@@ -100,9 +100,13 @@ pub fn is_setting_path_with_saves(path: &str, include_saves: bool) -> bool {
     if PRIVATE_MARKERS.iter().any(|marker| name.contains(marker)) {
         return false;
     }
-    !name
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| SKIPPED_EXTENSIONS.contains(&ext))
+    let in_saves = include_saves && lower.starts_with("saves/");
+    !name.rsplit_once('.').is_some_and(|(_, ext)| {
+        if in_saves && ext == "mca" {
+            return false;
+        }
+        SKIPPED_EXTENSIONS.contains(&ext)
+    })
 }
 
 #[tracing::instrument(level = "debug")]

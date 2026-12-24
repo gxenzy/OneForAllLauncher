@@ -1,26 +1,21 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use freya::animation::{
-    AnimNum, Ease, Function, OnChange, OnCreation, use_animation_with_dependencies,
-};
 use freya::prelude::*;
 use oneclient_cluster::Cluster;
 use oneclient_common::domain::{ContentType, GameLoader};
 use oneclient_core::clusters::{ExportMode, ExportOptions, SettingsChoice};
 use oneclient_core::sharing::{Collaborator, LinkedPush, MAX_SHARE_BYTES};
 
-use super::export_files::EmbeddedFiles;
 use super::instance::{WideCard, wide_card};
 use crate::components::{
     Button, FileChoice, Icon, IconType, OverlayPopup, Spinner, TextInput, checkbox_labeled, note,
-    settings_file_picker, tree_file_picker,
+    tree_file_picker,
 };
 use crate::hooks::{
-    add_collaborator, cluster_content_items, load_collaborators, load_embedded_files,
-    load_instance_export_tree, load_owner_check, load_setting_files, measure_share,
-    remove_collaborator, try_cluster_worlds, use_cluster, use_cluster_content, use_cluster_worlds,
-    use_debounced, use_dispatch, use_folder_packs, use_share_progress,
+    add_collaborator, cluster_content_items, load_collaborators, load_instance_export_tree,
+    load_owner_check, measure_share, remove_collaborator, use_cluster, use_cluster_content,
+    use_debounced, use_dispatch, use_share_progress,
 };
 use crate::i18n::{t, tf};
 use crate::state::{OwnerCheck, OwnerShare, ShareProgress, ShareReady};
@@ -34,7 +29,6 @@ const TEAM_LIST_MIN_HEIGHT: f32 = 260.;
 const TILE_SIZE: f32 = 40.;
 const ROW_TILE_SIZE: f32 = 32.;
 const MB: f64 = 1024. * 1024.;
-const EXPAND_BUTTON_SIZE: f32 = 36.;
 const EXPANDED_MAX_HEIGHT: f32 = 900.;
 const MAX_HEIGHT_PERCENT: f32 = 90.;
 const MEASURE_DELAY: Duration = Duration::from_millis(400);
@@ -72,9 +66,20 @@ const EXPORTED_TYPES: [(ContentType, IconType, &str, &str); 4] = [
     ),
 ];
 
+const STANDARD_PREFIXES: &[&str] = &[
+    "mods/",
+    "resourcepacks/",
+    "shaderpacks/",
+    "datapacks/",
+    "config/",
+    "defaultconfigs/",
+    "options.txt",
+    "optionsshaders.txt",
+    "servers.dat",
+];
+
 #[derive(Clone, Copy)]
 enum SaveStep {
-    Content,
     Tree,
     Format,
 }
@@ -82,13 +87,6 @@ enum SaveStep {
 #[derive(Clone, Copy)]
 struct Picks {
     mode: State<ExportMode>,
-    open: State<bool>,
-    files: FileChoice,
-    embeds: FileChoice,
-    embeds_open: State<bool>,
-    embeds_load: State<Option<(ExportMode, TaskHandle)>>,
-    embeds_failed: State<bool>,
-    saved_left_out: State<BTreeSet<String>>,
     team: Team,
 }
 
@@ -238,87 +236,94 @@ impl Team {
     }
 }
 
+fn build_options_from_tree(
+    tree: FileChoice,
+    mode: ExportMode,
+    embed_all: bool,
+    playtime: bool,
+) -> ExportOptions {
+    if tree.files.read().is_none() {
+        return ExportOptions::new(mode)
+            .with_playtime(mode == ExportMode::OneClient && playtime)
+            .with_embed_all(embed_all);
+    }
+
+    let mut skip_types = Vec::new();
+    for (content_type, ..) in EXPORTED_TYPES {
+        let prefix = format!("{}/", content_type.folder_name());
+        let (sel, tot) = tree.prefix_counts(&prefix);
+        if tot > 0 && sel == 0 {
+            skip_types.push(content_type);
+        }
+    }
+    let include_worlds = tree.prefix_counts("saves/").0 > 0;
+
+    let mut left_out_content = BTreeSet::new();
+    let mut selected_settings = BTreeSet::new();
+    let chosen_ref = tree.chosen.read();
+    for file in tree.files.read().iter().flatten() {
+        let lower = file.path.to_ascii_lowercase();
+        let is_content = lower.starts_with("mods/")
+            || lower.starts_with("resourcepacks/")
+            || lower.starts_with("shaderpacks/")
+            || lower.starts_with("datapacks/");
+        let is_picked = chosen_ref
+            .as_ref()
+            .is_none_or(|paths| paths.contains(&file.path));
+        if is_content {
+            if !is_picked {
+                left_out_content.insert(file.path.clone());
+            }
+        } else if is_picked {
+            selected_settings.insert(file.path.clone());
+        }
+    }
+    let settings_choice = if selected_settings.is_empty() {
+        SettingsChoice::None
+    } else {
+        SettingsChoice::Only(selected_settings)
+    };
+
+    ExportOptions::new(mode)
+        .with_setting_choice(settings_choice)
+        .with_left_out_files(left_out_content)
+        .with_playtime(mode == ExportMode::OneClient && playtime)
+        .with_worlds(include_worlds)
+        .with_embed_all(embed_all)
+        .without_types(skip_types)
+}
+
+fn count_selected_non_content(tree: FileChoice) -> usize {
+    let chosen_ref = tree.chosen.read();
+    tree.files
+        .read()
+        .iter()
+        .flatten()
+        .filter(|file| {
+            let lower = file.path.to_ascii_lowercase();
+            let is_content = lower.starts_with("mods/")
+                || lower.starts_with("resourcepacks/")
+                || lower.starts_with("shaderpacks/")
+                || lower.starts_with("datapacks/");
+            !is_content
+                && chosen_ref
+                    .as_ref()
+                    .is_none_or(|paths| paths.contains(&file.path))
+        })
+        .count()
+}
+
+fn tree_summary_text(tree: FileChoice) -> String {
+    if tree.files.read().is_none() {
+        return "Scanning files…".to_string();
+    }
+    let (sel, tot) = tree.counts();
+    let mb = tree.selected_bytes() as f64 / MB;
+    format!("{sel} of {tot} files · {mb:.1} MB")
+}
+
 impl Picks {
-    fn choice(&self) -> SettingsChoice {
-        match &*self.files.chosen.read() {
-            None => SettingsChoice::All,
-            Some(paths) if paths.is_empty() => SettingsChoice::None,
-            Some(paths) => SettingsChoice::Only(paths.clone()),
-        }
-    }
-
-    fn left_out_files(&self) -> BTreeSet<String> {
-        let mut left_out = self.saved_left_out.read().clone();
-        let Some(files) = self.embeds.files.read().clone() else {
-            return left_out;
-        };
-        for file in files {
-            left_out.remove(&file.path);
-        }
-        left_out.extend(self.embeds.left_out());
-        left_out
-    }
-
-    fn export_options(&self, mode: ExportMode) -> ExportOptions {
-        ExportOptions::new(mode)
-            .with_setting_choice(self.choice())
-            .with_left_out_files(self.left_out_files())
-    }
-
-    fn options(&self) -> ExportOptions {
-        self.export_options(*self.mode.read())
-    }
-
-    fn load_embeds(self, cluster_id: i64, mode: ExportMode) {
-        let (mut files, mut saved) = (self.embeds.files, self.saved_left_out);
-        let (mut load, mut failed) = (self.embeds_load, self.embeds_failed);
-        if let Some((_, stale)) = load.peek().as_ref() {
-            stale.cancel();
-        }
-        failed.set(false);
-        load.set(Some((
-            mode,
-            spawn(async move {
-                let loaded = load_embedded_files(cluster_id, mode).await;
-                let keep = self.left_out_files();
-                saved.set(keep.clone());
-                match loaded {
-                    Some(loaded) => {
-                        files.set(Some(loaded));
-                        self.embeds.leave_out(&keep);
-                    }
-                    None => {
-                        files.set(None);
-                        load.set(None);
-                        failed.set(true);
-                    }
-                }
-            }),
-        )));
-    }
-
-    fn adopt(mut self, options: &ExportOptions) {
-        let mut chosen = self.files.chosen;
-        self.mode.set(options.mode);
-        self.saved_left_out.set(options.left_out_files.clone());
-        if self.embeds.files.peek().is_some() && self.embeds.chosen.peek().is_none() {
-            self.embeds.leave_out(&options.left_out_files);
-        }
-        match &options.settings {
-            SettingsChoice::None => {
-                self.open.set(false);
-                chosen.set(Some(BTreeSet::new()));
-            }
-            SettingsChoice::All | SettingsChoice::AllExcept(_) => {
-                self.open.set(true);
-                chosen.set(None);
-            }
-            SettingsChoice::Only(paths) => {
-                self.open.set(true);
-                chosen.set(Some(paths.clone()));
-            }
-        }
-    }
+    fn adopt(self, _options: &ExportOptions) {}
 }
 
 fn check_owner(cluster_id: i64, picks: Picks, mut owner: State<OwnerCheck>) {
@@ -360,21 +365,13 @@ impl Component for ExportInstanceModal {
         };
         let picks = Picks {
             mode: use_state(|| ExportMode::OneClient),
-            open: use_state(|| false),
-            files: FileChoice::use_new(),
-            embeds: FileChoice::use_new(),
-            embeds_open: use_state(|| false),
-            embeds_load: use_state(|| None::<(ExportMode, TaskHandle)>),
-            embeds_failed: use_state(|| false),
-            saved_left_out: use_state(BTreeSet::new),
             team,
         };
         let copied = use_state(|| None::<Copied>);
         let saving = use_state(|| None::<SaveStep>);
         let file_mode = use_state(|| ExportMode::Compatibility);
-        let types = [use_state(|| true), use_state(|| true), use_state(|| true), use_state(|| true)];
-        let include_worlds = use_state(|| false);
         let embed_all = use_state(|| true);
+        let share_embed_all = use_state(|| false);
         let tree = FileChoice::use_new();
         let playtime = use_state(|| false);
         let owner = use_state(|| OwnerCheck::Checking);
@@ -399,24 +396,13 @@ impl Component for ExportInstanceModal {
         let packs =
             cluster_content_items(&use_cluster_content(cluster_id, ContentType::ResourcePack))
                 .len();
-        let datapacks =
-            cluster_content_items(&use_cluster_content(cluster_id, ContentType::DataPack)).len();
-        let rp_folder = use_folder_packs(cluster_id, ContentType::ResourcePack).len();
-        let sh_folder = use_folder_packs(cluster_id, ContentType::Shader).len();
-        let dp_folder = use_folder_packs(cluster_id, ContentType::DataPack).len();
-        let worlds_count = try_cluster_worlds(&use_cluster_worlds(cluster_id))
-            .map(|w| w.len())
-            .unwrap_or(0);
-        let export_counts = [
-            mods,
-            packs + rp_folder,
-            shaders + sh_folder,
-            datapacks + dp_folder,
-        ];
         let mut summary = Summary::new(cluster.as_ref(), mods, shaders, packs);
         let mut size = use_state(|| Measure::Running);
         let mut measuring = use_state(|| None::<TaskHandle>);
-        let settled = use_debounced(picks.options(), MEASURE_DELAY);
+        let settled = use_debounced(
+            build_options_from_tree(tree, *picks.mode.read(), *share_embed_all.read(), false),
+            MEASURE_DELAY,
+        );
         use_side_effect_with_deps(&*settled.read(), move |options| {
             if let Some(stale) = measuring.peek().as_ref() {
                 stale.cancel();
@@ -431,34 +417,13 @@ impl Component for ExportInstanceModal {
         summary.size = *size.read();
 
         use_hook(move || {
-            let mut chosen = picks.files.chosen;
-            chosen.set(Some(BTreeSet::new()));
-            let mut files = picks.files.files;
-            spawn(async move { files.set(Some(load_setting_files(cluster_id).await)) });
             let mut tree_files = tree.files;
             spawn(async move {
                 let loaded = load_instance_export_tree(cluster_id).await;
                 tree_files.set(Some(loaded));
-                tree.init_only_prefixes(&[
-                    "mods/",
-                    "resourcepacks/",
-                    "shaderpacks/",
-                    "datapacks/",
-                ]);
+                tree.init_only_prefixes(STANDARD_PREFIXES);
             });
             check_owner(cluster_id, picks, owner);
-        });
-        let embeds_mode = if saving.read().is_some() {
-            *file_mode.read()
-        } else {
-            *picks.mode.read()
-        };
-        let embeds_open = *picks.embeds_open.read();
-        use_side_effect_with_deps(&(embeds_open, embeds_mode), move |&(open, mode)| {
-            let loaded_for = picks.embeds_load.peek().as_ref().map(|(mode, _)| *mode);
-            if (open || loaded_for.is_some()) && loaded_for != Some(mode) {
-                picks.load_embeds(cluster_id, mode);
-            }
         });
 
         let on_close = self.on_close.clone();
@@ -473,32 +438,16 @@ impl Component for ExportInstanceModal {
 
         let fill = share.is_none()
             && !*team.open.read()
-            && !*picks.embeds_open.read()
-            && !matches!(*saving.read(), Some(SaveStep::Content))
-            && (*picks.open.read() || matches!(*saving.read(), Some(SaveStep::Tree)));
+            && matches!(*saving.read(), Some(SaveStep::Tree));
         let (body, footer) = match share {
             None if *team.open.read() => team_view(team, &owner.read()),
-            None if *picks.embeds_open.read() => embeds_view(cluster_id, picks),
-            None if matches!(*saving.read(), Some(SaveStep::Content)) => content_view(
-                &self.name,
-                export_counts,
-                worlds_count,
-                types,
-                include_worlds,
-                tree,
-                saving,
-                close.clone(),
-            ),
             None if matches!(*saving.read(), Some(SaveStep::Tree)) => {
-                tree_view(&self.name, tree, types, include_worlds, saving, close.clone())
+                tree_view(&self.name, tree, saving, close.clone())
             }
-            None if saving.read().is_some() => save_view(
+            None if matches!(*saving.read(), Some(SaveStep::Format)) => save_view(
                 &self.name,
                 cluster_id,
-                picks,
                 tree,
-                types,
-                include_worlds,
                 embed_all,
                 file_mode,
                 playtime,
@@ -510,6 +459,8 @@ impl Component for ExportInstanceModal {
                 &self.name,
                 cluster_id,
                 picks,
+                tree,
+                share_embed_all,
                 &summary,
                 &owner.read(),
                 copied,
@@ -522,6 +473,8 @@ impl Component for ExportInstanceModal {
                 cluster_id,
                 progress,
                 picks,
+                tree,
+                *share_embed_all.read(),
                 &summary,
                 owner,
                 copied,
@@ -915,47 +868,11 @@ fn size_label(size: Measure) -> String {
     }
 }
 
-fn fitted_settings(summary: &Summary, picks: Picks) -> Element {
-    if *picks.open.read() {
-        return rect()
-            .vertical()
-            .width(Size::fill())
-            .height(Size::flex(1.))
-            .content(Content::Flex)
-            .spacing(12.)
-            .child(settings_card(picks, true))
-            .maybe_child(summary.too_large().then(|| {
-                status_line(
-                    IconType::AlertTriangle,
-                    colors::danger(),
-                    &tf(
-                        "oneclient.clusters.export.too_large",
-                        &[&size_label(summary.size)],
-                    ),
-                )
-            }))
-            .into_element();
-    }
-    rect()
-        .vertical()
-        .width(Size::fill())
-        .spacing(16.)
-        .child(summary_card(summary, picks))
-        .child(settings_card(picks, false))
-        .into_element()
-}
-
-fn summary_card(summary: &Summary, picks: Picks) -> Element {
-    let mut open = picks.embeds_open;
-    let left_out = if picks.embeds.files.read().is_some() {
-        picks.embeds.left_out().len()
-    } else {
-        picks.saved_left_out.read().len()
-    };
-    let change = match left_out {
-        0 => t("oneclient.clusters.export.files.change").to_string(),
-        count => tf("oneclient.clusters.export.files.left_out", &[&count]),
-    };
+fn summary_card(
+    summary: &Summary,
+    tree: FileChoice,
+    mut saving: State<Option<SaveStep>>,
+) -> Element {
     rect()
         .vertical()
         .width(Size::fill())
@@ -975,11 +892,18 @@ fn summary_card(summary: &Summary, picks: Picks) -> Element {
                 ))
                 .child(summary_row(
                     IconType::LayersThree01,
-                    t("oneclient.clusters.export.summary.content"),
-                    summary.content.clone(),
+                    t("oneclient.clusters.export.summary.selected_files"),
+                    tree_summary_text(tree),
                     false,
-                    false,
-                    None,
+                    tree.files.read().is_none(),
+                    Some(
+                        Button::new()
+                            .ghost()
+                            .small()
+                            .on_press(move |_| saving.set(Some(SaveStep::Tree)))
+                            .text(t("oneclient.clusters.export.content.pick_files"))
+                            .into_element(),
+                    ),
                 ))
                 .child(summary_row(
                     IconType::Database01,
@@ -987,89 +911,10 @@ fn summary_card(summary: &Summary, picks: Picks) -> Element {
                     size_label(summary.size),
                     false,
                     summary.size == Measure::Running,
-                    Some(
-                        Button::new()
-                            .ghost()
-                            .small()
-                            .on_press(move |_| open.set(true))
-                            .text(change)
-                            .into_element(),
-                    ),
+                    None,
                 )),
         )
         .into_element()
-}
-
-fn settings_card(picks: Picks, fill: bool) -> Element {
-    let expanded = *picks.open.read();
-    let header = rect()
-        .horizontal()
-        .width(Size::fill())
-        .content(Content::Flex)
-        .cross_align(Alignment::Center)
-        .spacing(12.)
-        .padding(Gaps::new(14., 14., 14., 14.))
-        .child(tile(
-            IconType::Sliders04,
-            ROW_TILE_SIZE,
-            colors::fg_primary(),
-            colors::component_bg(),
-        ))
-        .child(
-            rect()
-                .vertical()
-                .width(Size::flex(1.))
-                .spacing(2.)
-                .child(
-                    label()
-                        .text(t("oneclient.clusters.export.settings.include"))
-                        .font_size(text_size(14.5))
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(colors::fg_strong()),
-                )
-                .child(note(t("oneclient.clusters.export.settings.subtitle"), 13.)),
-        )
-        .child(ExpandButton { open: picks.open });
-
-    let mut card = card().child(header);
-    if fill {
-        card = card.height(Size::flex(1.)).content(Content::Flex);
-    }
-    if expanded {
-        let mut picker = rect()
-            .vertical()
-            .width(Size::fill())
-            .spacing(12.)
-            .padding(Gaps::new(12., 10., 14., 10.));
-        if fill {
-            picker = picker.height(Size::flex(1.)).content(Content::Flex);
-        }
-        card = card.child(divider()).child(
-            picker
-                .children(settings_file_picker(picks.files, fill))
-                .child(
-                    rect()
-                        .horizontal()
-                        .width(Size::fill())
-                        .content(Content::Flex)
-                        .spacing(8.)
-                        .padding(Gaps::new(0., 6., 0., 6.))
-                        .child(
-                            Icon::new(IconType::Lock01)
-                                .size(14.)
-                                .color(colors::fg_secondary()),
-                        )
-                        .child(
-                            label()
-                                .text(t("oneclient.clusters.export.settings.private"))
-                                .width(Size::flex(1.))
-                                .font_size(text_size(12.5))
-                                .color(colors::fg_secondary()),
-                        ),
-                ),
-        );
-    }
-    card.into_element()
 }
 
 fn team_button(owner: &OwnerCheck, team: Team) -> Option<Element> {
@@ -1099,6 +944,8 @@ fn options_view(
     name: &str,
     cluster_id: i64,
     picks: Picks,
+    tree: FileChoice,
+    share_embed_all: State<bool>,
     summary: &Summary,
     owner: &OwnerCheck,
     copied: State<Option<Copied>>,
@@ -1113,12 +960,18 @@ fn options_view(
     };
     let collaborating = matches!(owner, OwnerCheck::Collaborator(_));
     let checking = matches!(owner, OwnerCheck::Checking);
+    let current_options = build_options_from_tree(
+        tree,
+        *picks.mode.read(),
+        *share_embed_all.read(),
+        false,
+    );
     let settings_only = matches!(
         owner,
         OwnerCheck::Shared(shared)
             if shared.settings_changed && !shared.content_changed && !shared.behind
-                && shared.options.mode == *picks.mode.read()
-                && shared.options.left_out_files == picks.left_out_files()
+                && shared.options.mode == current_options.mode
+                && shared.options.left_out_files == current_options.left_out_files
     );
 
     let mut body = vec![dialog_header(
@@ -1129,7 +982,8 @@ fn options_view(
         close,
     )];
     body.extend(owner_panel(owner, copied));
-    body.push(fitted_settings(summary, picks));
+    body.push(summary_card(summary, tree, saving));
+    body.push(checkbox_labeled(share_embed_all, t("oneclient.clusters.export.embed_all")).into_element());
 
     let share_dispatch = dispatch.clone();
     let stop_dispatch = dispatch.clone();
@@ -1137,24 +991,30 @@ fn options_view(
         Button::new()
             .secondary()
             .on_press(move |_| saving.set(Some(SaveStep::Tree)))
-            .text(t("oneclient.clusters.export.content.pick_files"))
-            .into_element(),
-        Button::new()
-            .secondary()
-            .on_press(move |_| saving.set(Some(SaveStep::Content)))
             .child(Icon::new(IconType::Download01).size(16.))
             .text(t("oneclient.clusters.export.save_file"))
             .into_element(),
         Button::new()
             .primary()
-            .enabled(!checking)
-            .on_press(move |_| match (collaborating, settings_only) {
-                (true, true) => share_dispatch
-                    .share_as_collaborator(cluster_id, LinkedPush::SettingsOnly(picks.choice())),
-                (true, false) => share_dispatch
-                    .share_as_collaborator(cluster_id, LinkedPush::Everything(picks.options())),
-                (false, true) => share_dispatch.share_settings_only(cluster_id, picks.choice()),
-                (false, false) => share_dispatch.share_cluster(cluster_id, picks.options()),
+            .enabled(!checking && tree.counts().0 > 0)
+            .on_press(move |_| {
+                let opts = build_options_from_tree(
+                    tree,
+                    *picks.mode.peek(),
+                    *share_embed_all.peek(),
+                    false,
+                );
+                match (collaborating, settings_only) {
+                    (true, true) => share_dispatch.share_as_collaborator(
+                        cluster_id,
+                        LinkedPush::SettingsOnly(opts.settings),
+                    ),
+                    (true, false) => {
+                        share_dispatch.share_as_collaborator(cluster_id, LinkedPush::Everything(opts))
+                    }
+                    (false, true) => share_dispatch.share_settings_only(cluster_id, opts.settings),
+                    (false, false) => share_dispatch.share_cluster(cluster_id, opts),
+                }
             })
             .text(match (&shared_ready, settings_only) {
                 (None, _) => t("oneclient.clusters.export.get_code"),
@@ -1175,158 +1035,13 @@ fn options_view(
     (body, footer(left, right))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn content_view(
-    name: &str,
-    counts: [usize; 4],
-    worlds_count: usize,
-    types: [State<bool>; 4],
-    mut include_worlds: State<bool>,
-    mut tree: FileChoice,
-    mut saving: State<Option<SaveStep>>,
-    close: EventHandler<()>,
-) -> (Vec<Element>, Element) {
-    let any = types.iter().any(|picked| *picked.read()) || *include_worlds.read();
-    let tree_loaded = tree.files.read().is_some();
-    let mut cards: Vec<Element> = EXPORTED_TYPES
-        .iter()
-        .zip(types)
-        .zip(counts)
-        .map(|((&(content_type, icon, title, blurb), mut picked), count)| {
-            let prefix = format!("{}/", content_type.folder_name());
-            let meta = if tree_loaded {
-                let (sel, tot) = tree.prefix_counts(&prefix);
-                if tot > 0 {
-                    format!("{sel} / {tot}")
-                } else {
-                    format!("{count}")
-                }
-            } else {
-                format!("{count}")
-            };
-            let prefix_for_press = prefix.clone();
-            wide_card(WideCard {
-                icon,
-                title: t(title).to_string(),
-                badge: None,
-                blurb: t(blurb).to_string(),
-                meta,
-                selected: *picked.read(),
-                on_press: (move |()| {
-                    let next = !*picked.peek();
-                    picked.set(next);
-                    tree.set_prefix(&prefix_for_press, next);
-                })
-                .into(),
-                trailing: None,
-            })
-        })
-        .collect();
-    let worlds_meta = if tree_loaded {
-        let (sel, tot) = tree.prefix_counts("saves/");
-        if tot > 0 {
-            format!("{sel} / {tot}")
-        } else {
-            format!("{worlds_count}")
-        }
-    } else {
-        format!("{worlds_count}")
-    };
-    cards.push(wide_card(WideCard {
-        icon: IconType::Globe01,
-        title: t("oneclient.clusters.export.content.worlds").to_string(),
-        badge: None,
-        blurb: t("oneclient.clusters.export.content.worlds.blurb").to_string(),
-        meta: worlds_meta,
-        selected: *include_worlds.read(),
-        on_press: (move |()| {
-            let next = !*include_worlds.peek();
-            include_worlds.set(next);
-            tree.set_prefix("saves/", next);
-        })
-        .into(),
-        trailing: None,
-    }));
-
-    let body = vec![
-        dialog_header(
-            tile(
-                IconType::Download01,
-                TILE_SIZE,
-                colors::fg_primary(),
-                colors::component_bg(),
-            ),
-            tf("oneclient.clusters.export.title", &[&name]),
-            Some(t("oneclient.clusters.export.content.description")),
-            None,
-            close,
-        ),
-        rect()
-            .vertical()
-            .width(Size::fill())
-            .spacing(10.)
-            .children(cards)
-            .into_element(),
-    ];
-    let footer = footer(
-        Some(back_button(move || saving.set(None))),
-        vec![
-            Button::new()
-                .secondary()
-                .on_press(move |_| saving.set(Some(SaveStep::Tree)))
-                .text(t("oneclient.clusters.export.content.pick_files"))
-                .into_element(),
-            Button::new()
-                .secondary()
-                .on_press(move |_| {
-                    for mut t in types {
-                        t.set(true);
-                    }
-                    include_worlds.set(true);
-                    tree.chosen.set(None);
-                })
-                .text(t("oneclient.clusters.export.content.full_backup"))
-                .into_element(),
-            Button::new()
-                .primary()
-                .enabled(any)
-                .on_press(move |_| saving.set(Some(SaveStep::Format)))
-                .text(t("oneclient.common.next"))
-                .into_element(),
-        ],
-    );
-    (body, footer)
-}
-
-fn sync_categories_from_tree(
-    tree: FileChoice,
-    types: [State<bool>; 4],
-    mut include_worlds: State<bool>,
-) {
-    if tree.files.read().is_none() {
-        return;
-    }
-    for ((&(content_type, ..), mut picked)) in EXPORTED_TYPES.iter().zip(types) {
-        let prefix = format!("{}/", content_type.folder_name());
-        let (sel, tot) = tree.prefix_counts(&prefix);
-        if tot > 0 {
-            picked.set(sel > 0);
-        }
-    }
-    let (sel_w, tot_w) = tree.prefix_counts("saves/");
-    if tot_w > 0 {
-        include_worlds.set(sel_w > 0);
-    }
-}
-
 fn tree_view(
     name: &str,
     tree: FileChoice,
-    types: [State<bool>; 4],
-    include_worlds: State<bool>,
     mut saving: State<Option<SaveStep>>,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
+    let any = tree.counts().0 > 0;
     let body = vec![
         dialog_header(
             tile(
@@ -1341,6 +1056,27 @@ fn tree_view(
             close,
         ),
         rect()
+            .horizontal()
+            .width(Size::fill())
+            .spacing(8.)
+            .child(
+                Button::new()
+                    .secondary()
+                    .small()
+                    .on_press(move |_| tree.init_only_prefixes(STANDARD_PREFIXES))
+                    .text(t("oneclient.clusters.export.preset.standard"))
+                    .into_element(),
+            )
+            .child(
+                Button::new()
+                    .secondary()
+                    .small()
+                    .on_press(move |_| tree.select_all())
+                    .text(t("oneclient.clusters.export.content.full_backup"))
+                    .into_element(),
+            )
+            .into_element(),
+        rect()
             .vertical()
             .width(Size::fill())
             .height(Size::flex(1.))
@@ -1350,17 +1086,12 @@ fn tree_view(
             .into_element(),
     ];
     let footer = footer(
-        Some(back_button(move || {
-            sync_categories_from_tree(tree, types, include_worlds);
-            saving.set(Some(SaveStep::Content));
-        })),
+        Some(back_button(move || saving.set(None))),
         vec![
             Button::new()
                 .primary()
-                .on_press(move |_| {
-                    sync_categories_from_tree(tree, types, include_worlds);
-                    saving.set(Some(SaveStep::Format));
-                })
+                .enabled(any)
+                .on_press(move |_| saving.set(Some(SaveStep::Format)))
                 .text(t("oneclient.common.next"))
                 .into_element(),
         ],
@@ -1372,10 +1103,7 @@ fn tree_view(
 fn save_view(
     name: &str,
     cluster_id: i64,
-    picks: Picks,
     tree: FileChoice,
-    types: [State<bool>; 4],
-    include_worlds: State<bool>,
     embed_all: State<bool>,
     mut file_mode: State<ExportMode>,
     playtime: State<bool>,
@@ -1384,10 +1112,7 @@ fn save_view(
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
     let chosen = *file_mode.read();
-    let mods_off = EXPORTED_TYPES
-        .iter()
-        .zip(types)
-        .any(|((kind, ..), picked)| *kind == ContentType::Mod && !*picked.read());
+    let mods_off = tree.prefix_counts("mods/").0 == 0 && tree.prefix_counts("mods/").1 > 0;
     let cards = [
         (
             ExportMode::OneClient,
@@ -1407,144 +1132,62 @@ fn save_view(
 
     let export = dispatch.clone();
     let close_export = close.clone();
-    let expanded = *picks.open.read();
-    let mut body = vec![dialog_header(
-        tile(
-            IconType::Download01,
-            TILE_SIZE,
-            colors::fg_primary(),
-            colors::component_bg(),
+    let mut body = vec![
+        dialog_header(
+            tile(
+                IconType::Download01,
+                TILE_SIZE,
+                colors::fg_primary(),
+                colors::component_bg(),
+            ),
+            tf("oneclient.clusters.export.title", &[&name]),
+            Some(tree_summary_text(tree)),
+            None,
+            close,
         ),
-        tf("oneclient.clusters.export.title", &[&name]),
-        None,
-        None,
-        close,
-    )];
-    if !expanded {
-        body.push(
-            rect()
-                .vertical()
-                .width(Size::fill())
-                .spacing(10.)
-                .children(cards.into_iter().filter(|_| !mods_off).map(
-                    |(option, icon, title, badge, blurb)| {
-                        wide_card(WideCard {
-                            icon,
-                            title: title.to_string(),
-                            badge: badge.map(str::to_string),
-                            blurb: blurb.to_string(),
-                            meta: String::new(),
-                            selected: chosen == option,
-                            on_press: (move |()| file_mode.set(option)).into(),
-                            trailing: None,
-                        })
-                    },
-                ))
-                .into_element(),
-        );
-    }
-    body.push(settings_card(picks, expanded));
-    if !expanded {
-        body.push(
-            checkbox_labeled(embed_all, t("oneclient.clusters.export.embed_all")).into_element(),
-        );
-    }
-    if !expanded && chosen == ExportMode::OneClient {
+        rect()
+            .vertical()
+            .width(Size::fill())
+            .spacing(10.)
+            .children(cards.into_iter().filter(|_| !mods_off).map(
+                |(option, icon, title, badge, blurb)| {
+                    wide_card(WideCard {
+                        icon,
+                        title: title.to_string(),
+                        badge: badge.map(str::to_string),
+                        blurb: blurb.to_string(),
+                        meta: String::new(),
+                        selected: chosen == option,
+                        on_press: (move |()| file_mode.set(option)).into(),
+                        trailing: None,
+                    })
+                },
+            ))
+            .into_element(),
+        checkbox_labeled(embed_all, t("oneclient.clusters.export.embed_all")).into_element(),
+    ];
+    if chosen == ExportMode::OneClient {
         body.push(
             checkbox_labeled(playtime, t("oneclient.clusters.export.playtime")).into_element(),
         );
     }
     let footer = footer(
-        Some(back_button(move || saving.set(Some(SaveStep::Content)))),
+        Some(back_button(move || saving.set(Some(SaveStep::Tree)))),
         vec![
             Button::new()
                 .primary()
                 .on_press(move |_| {
                     let mode = *file_mode.peek();
-                    let skipped = EXPORTED_TYPES
-                        .iter()
-                        .zip(types)
-                        .filter(|(_, picked)| !*picked.peek())
-                        .map(|((content_type, ..), _)| *content_type)
-                        .collect();
-                    let tree_left_out = tree.left_out();
-                    let mut left_out_content = picks.left_out_files();
-                    let mut left_out_settings = BTreeSet::new();
-                    for path in tree_left_out {
-                        let lower = path.to_ascii_lowercase();
-                        if lower.starts_with("mods/")
-                            || lower.starts_with("resourcepacks/")
-                            || lower.starts_with("shaderpacks/")
-                            || lower.starts_with("datapacks/")
-                        {
-                            left_out_content.insert(path);
-                        } else {
-                            left_out_settings.insert(path);
-                        }
-                    }
-                    let setting_choice = match picks.choice() {
-                        SettingsChoice::All if !left_out_settings.is_empty() => {
-                            SettingsChoice::AllExcept(left_out_settings)
-                        }
-                        SettingsChoice::Only(mut paths) if !left_out_settings.is_empty() => {
-                            paths.retain(|p| !left_out_settings.contains(p));
-                            SettingsChoice::Only(paths)
-                        }
-                        SettingsChoice::AllExcept(mut paths) if !left_out_settings.is_empty() => {
-                            paths.extend(left_out_settings);
-                            SettingsChoice::AllExcept(paths)
-                        }
-                        other => other,
-                    };
-                    let options = ExportOptions::new(mode)
-                        .with_setting_choice(setting_choice)
-                        .with_left_out_files(left_out_content)
-                        .with_playtime(mode == ExportMode::OneClient && *playtime.peek())
-                        .with_worlds(*include_worlds.peek())
-                        .with_embed_all(*embed_all.peek())
-                        .without_types(skipped);
+                    let options = build_options_from_tree(
+                        tree,
+                        mode,
+                        *embed_all.peek(),
+                        *playtime.peek(),
+                    );
                     export.export_cluster(cluster_id, options);
                     close_export.call(());
                 })
                 .text(t("oneclient.clusters.export.confirm"))
-                .into_element(),
-        ],
-    );
-    (body, footer)
-}
-
-fn embeds_view(cluster_id: i64, picks: Picks) -> (Vec<Element>, Element) {
-    let mut open = picks.embeds_open;
-    let mut body = vec![title(
-        t("oneclient.clusters.export.files.title").to_string(),
-    )];
-    let empty = picks.embeds.files.read().as_ref().map(Vec::is_empty);
-    if empty != Some(true) {
-        body.push(note(t("oneclient.clusters.export.files.description"), 13.));
-    }
-    match empty {
-        None if *picks.embeds_failed.read() => {
-            body.push(note(t("oneclient.clusters.export.files.failed"), 12.5));
-        }
-        None => body.push(
-            rect()
-                .horizontal()
-                .spacing(8.)
-                .cross_align(Alignment::Center)
-                .child(Spinner::new(14.))
-                .child(note(t("oneclient.clusters.export.files.loading"), 12.5))
-                .into_element(),
-        ),
-        Some(true) => body.push(note(t("oneclient.clusters.export.files.empty"), 12.5)),
-        Some(false) => body.push(EmbeddedFiles::new(cluster_id, picks.embeds).into_element()),
-    }
-    let footer = footer(
-        None,
-        vec![
-            Button::new()
-                .primary()
-                .on_press(move |_| open.set(false))
-                .text(t("oneclient.common.done"))
                 .into_element(),
         ],
     );
@@ -1701,6 +1344,8 @@ fn share_view(
     cluster_id: i64,
     progress: ShareProgress,
     picks: Picks,
+    tree: FileChoice,
+    share_embed_all: bool,
     summary: &Summary,
     owner: State<OwnerCheck>,
     copied: State<Option<Copied>>,
@@ -1740,7 +1385,7 @@ fn share_view(
         ShareProgress::Working => busy(t("oneclient.clusters.export.uploading"), close),
         ShareProgress::Stopping(_) => busy(t("oneclient.clusters.export.stopping"), close),
         ShareProgress::Ready(ready) => ready_view(
-            cluster_id, ready, picks, summary, owner, copied, dispatch, close,
+            cluster_id, ready, tree, summary, owner, copied, dispatch, close,
         ),
         ShareProgress::Stopped => (
             vec![
@@ -1776,7 +1421,15 @@ fn share_view(
                             .into_element(),
                         Button::new()
                             .primary()
-                            .on_press(move |_| retry.share_cluster(cluster_id, picks.options()))
+                            .on_press(move |_| {
+                                let opts = build_options_from_tree(
+                                    tree,
+                                    *picks.mode.peek(),
+                                    share_embed_all,
+                                    false,
+                                );
+                                retry.share_cluster(cluster_id, opts);
+                            })
                             .text(t("oneclient.common.try_again"))
                             .into_element(),
                     ],
@@ -1805,14 +1458,14 @@ fn chip(text: String) -> Element {
 fn ready_view(
     cluster_id: i64,
     ready: ShareReady,
-    picks: Picks,
+    tree: FileChoice,
     summary: &Summary,
     owner: State<OwnerCheck>,
     copied: State<Option<Copied>>,
     dispatch: &crate::hooks::Actions,
     close: EventHandler<()>,
 ) -> (Vec<Element>, Element) {
-    let settings = picks.files.counts().0;
+    let settings = count_selected_non_content(tree);
     let chips: Vec<Element> = [
         (!summary.short_version.is_empty()).then(|| summary.short_version.clone()),
         summary
@@ -1909,37 +1562,4 @@ fn status_line(icon: IconType, color: Color, text: &str) -> Element {
                 .color(colors::fg_primary()),
         )
         .into_element()
-}
-
-#[derive(PartialEq)]
-struct ExpandButton {
-    open: State<bool>,
-}
-
-impl Component for ExpandButton {
-    fn render(&self) -> impl IntoElement {
-        let mut open = self.open;
-        let is_open = *open.read();
-        let swing = use_animation_with_dependencies(&is_open, |conf, open| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let (from, to) = if *open { (0., 180.) } else { (180., 0.) };
-            AnimNum::new(from, to)
-                .time(180)
-                .ease(Ease::Out)
-                .function(Function::Cubic)
-        });
-        Button::new()
-            .secondary()
-            .icon()
-            .width(Size::px(EXPAND_BUTTON_SIZE))
-            .height(Size::px(EXPAND_BUTTON_SIZE))
-            .on_press(move |_| open.toggle())
-            .child(
-                Icon::new(IconType::ChevronDown)
-                    .size(18.)
-                    .rotate(swing.get().value())
-                    .color(colors::fg_primary()),
-            )
-    }
 }

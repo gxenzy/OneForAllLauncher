@@ -136,11 +136,37 @@ impl FileChoice {
             .flatten()
             .filter(|file| {
                 let lower = file.path.to_ascii_lowercase();
-                prefixes.iter().any(|p| lower.starts_with(p))
+                prefixes.iter().any(|p| {
+                    if p.ends_with('/') {
+                        lower.starts_with(p)
+                    } else {
+                        lower == *p
+                    }
+                })
             })
             .map(|file| file.path.clone())
             .collect();
         self.chosen.set(Some(chosen));
+    }
+
+    pub fn select_all(mut self) {
+        self.chosen.set(None);
+    }
+
+    #[must_use]
+    pub fn selected_bytes(&self) -> u64 {
+        let files = self.files.read();
+        let chosen_ref = self.chosen.read();
+        files
+            .iter()
+            .flatten()
+            .filter(|file| {
+                chosen_ref
+                    .as_ref()
+                    .is_none_or(|paths| paths.contains(&file.path))
+            })
+            .map(|file| file.size)
+            .sum()
     }
 }
 

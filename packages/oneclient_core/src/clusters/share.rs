@@ -330,7 +330,7 @@ pub async fn collect_chosen_settings_with_saves(
         }
     };
     let keep = |path: &str| match choice {
-        SettingsChoice::Only(paths) => paths.contains(path) || (include_worlds && path.to_ascii_lowercase().starts_with("saves/")),
+        SettingsChoice::Only(paths) => paths.contains(path),
         SettingsChoice::AllExcept(paths) => !paths.contains(path),
         SettingsChoice::None | SettingsChoice::All => true,
     };
