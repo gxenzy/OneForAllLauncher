@@ -90,7 +90,7 @@ jobs:
         run: cargo packager --release --formats nsis --verbose
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b1b3b0c79c28a11234f9d9416 # v4.6.2
+        uses: actions/upload-artifact@v4
         with:
           name: oneforall-windows-x86_64
           path: |
