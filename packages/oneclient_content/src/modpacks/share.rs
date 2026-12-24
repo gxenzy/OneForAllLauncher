@@ -413,6 +413,50 @@ pub async fn collect_share_content(
         });
     }
 
+    if let Ok(cluster) = PackageStore::get_cluster(cluster_id, ctx).await
+        && let Ok(game_dir) =
+            oneclient_common::paths::cluster_game_dir(&cluster.folder_name, cluster.is_isolated())
+    {
+        for content_type in [ContentType::Mod, ContentType::ResourcePack, ContentType::Shader] {
+            if scope.skip_types.contains(&content_type) {
+                continue;
+            }
+            let dir = game_dir.join(content_type.folder_name());
+            let Ok(mut entries) = polyio::read_dir(&dir).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let entry_path = entry.path();
+                let Ok(meta) = polyio::stat(&entry_path).await else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let Some(raw_name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let path = share_path(content_type, &raw_name);
+                let file_name = path[content_type.folder_name().len() + 1..].to_string();
+                if !is_safe_relative_path(&path) || !seen.insert(path.clone()) {
+                    continue;
+                }
+                let Ok(hash) = polyio::sha1_file(&entry_path).await else {
+                    continue;
+                };
+                let enabled = !raw_name.to_ascii_lowercase().ends_with(".disabled");
+                candidates.push(Candidate {
+                    path,
+                    file_name,
+                    hash: polyio::normalize_hash(&hash),
+                    enabled,
+                    local: Some((entry_path, meta.len())),
+                    known_url: None,
+                });
+            }
+        }
+    }
+
     content.scanned_bytes = candidates
         .iter()
         .map(|candidate| weight(candidate.local.as_ref().map_or(0, |(_, size)| *size)))
