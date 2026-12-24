@@ -896,9 +896,12 @@ fn summary_row(
 fn size_label(size: Measure) -> String {
     let limit = MAX_SHARE_BYTES as f64 / MB;
     match size {
+        Measure::Done(bytes) if bytes > MAX_SHARE_BYTES => {
+            format!("{:.2} MB (file OK · code max {limit:.0} MB)", bytes as f64 / MB)
+        }
         Measure::Done(bytes) => format!("{:.2} / {limit:.1} MB", bytes as f64 / MB),
-        Measure::Running => format!("/ {limit:.1} MB"),
-        Measure::Failed => format!("— / {limit:.1} MB"),
+        Measure::Running => "Measuring…".to_string(),
+        Measure::Failed => "—".to_string(),
     }
 }
 
@@ -972,7 +975,7 @@ fn summary_card(summary: &Summary, picks: Picks) -> Element {
                     IconType::Database01,
                     t("oneclient.clusters.export.summary.size"),
                     size_label(summary.size),
-                    summary.too_large(),
+                    false,
                     summary.size == Measure::Running,
                     Some(
                         Button::new()
