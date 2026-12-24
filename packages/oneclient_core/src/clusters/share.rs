@@ -464,7 +464,7 @@ async fn share_scope(
             None,
             ShareScope {
                 skip_bundles: false,
-                skip_modpack: false,
+                skip_modpack: true,
                 skip_types,
                 embed_all: true,
             },
@@ -542,6 +542,21 @@ pub async fn export_cluster_with(
     shared
         .files
         .retain(|file| !options.left_out_files.contains(&file.path));
+    if let Some(carry) = shared.carryover.as_mut() {
+        let keep_carry = |rel: &str| {
+            if options.left_out_files.contains(rel) {
+                return false;
+            }
+            match &options.settings {
+                SettingsChoice::None => false,
+                SettingsChoice::All => true,
+                SettingsChoice::Only(paths) => paths.contains(rel),
+                SettingsChoice::AllExcept(paths) => !paths.contains(rel),
+            }
+        };
+        carry.loose.retain(|loose| keep_carry(&loose.path));
+        carry.files.retain(|(rel, _)| keep_carry(rel));
+    }
     shared.settings = collect_chosen_settings_with_saves(&cluster.game_dir()?, &options.settings, options.include_worlds).await?;
     let with_settings = !shared.settings.files.is_empty();
 
